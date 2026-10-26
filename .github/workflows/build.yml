@@ -36,9 +36,6 @@ jobs:
           - { release: '24.10.1', target: 'ramips/mt7621',     slug: ramips-mt7621, fmt: apk }
           - { release: '24.10.1', target: 'mvebu/cortexa9',    slug: mvebu-cortexa9, fmt: apk }
 
-    env:
-      SDK: ${{ runner.temp }}/sdk
-
     steps:
       - uses: actions/checkout@v4
 
@@ -68,6 +65,8 @@ jobs:
       - name: 下载并解压 SDK
         run: |
           set -euo pipefail
+          export SDK="$RUNNER_TEMP/sdk"
+          echo "SDK=$SDK" >> "$GITHUB_ENV"
           mkdir -p "$SDK"
           curl -fL --retry 3 -o "$RUNNER_TEMP/sdk.tar" "${{ steps.sdk.outputs.url }}"
           case "${{ steps.sdk.outputs.url }}" in
@@ -88,9 +87,9 @@ jobs:
           find "$SDK/package/luci-app-akd" -maxdepth 2
 
       - name: 安装 feeds 并生成配置
-        working-directory: ${{ env.SDK }}
         run: |
           set -euo pipefail
+          cd "$SDK"
           if [ -x scripts/feeds ]; then
             ./scripts/feeds update -a
             ./scripts/feeds install -a || echo "::warning::feeds 部分安装失败，继续尝试编译"
@@ -98,8 +97,10 @@ jobs:
           make defconfig
 
       - name: 编译
-        working-directory: ${{ env.SDK }}
-        run: make package/luci-app-akd/compile V=s -j"$(nproc)"
+        run: |
+          set -euo pipefail
+          cd "$SDK"
+          make package/luci-app-akd/compile V=s -j"$(nproc)"
 
       - name: 收集并校验产物
         run: |
