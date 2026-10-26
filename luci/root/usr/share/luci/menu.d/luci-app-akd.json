@@ -1,0 +1,13 @@
+{
+	"admin/services/akd": {
+		"title": "AK 加速器",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "akd/main"
+		},
+		"depends": {
+			"acl": [ "luci-app-akd" ]
+		}
+	}
+}

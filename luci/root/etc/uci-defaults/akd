@@ -1,0 +1,13 @@
+#!/bin/sh
+# AK 加速器 UCI 默认值
+uci -q get akd.main >/dev/null || {
+    uci batch << 'UCIEOF'
+    set akd.main='akd'
+    set akd.main.listen_port='8080'
+    set akd.main.socks_port='1080'
+    set akd.main.enable_socks='1'
+    set akd.main.debug='0'
+    commit akd
+    UCIEOF
+}
+exit 0

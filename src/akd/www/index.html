@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AK 加速器</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="stage" id="stage">
+<div class="app" id="app">
+
+  <!-- 背景层：游戏图 + 三面蒙层（原 main root 1258x840） -->
+  <div class="game-pic"></div>
+  <div class="mantle">
+    <i class="m-left"></i>
+    <i class="m-top"></i>
+    <i class="m-bottom"></i>
+  </div>
+
+  <!-- main_wnd 20,20,-20,-20 => 1218x800 -->
+  <div class="main-wnd">
+
+    <!-- ============ 标题栏 caption 1218x80 ============ -->
+    <header class="caption">
+      <img class="logo" src="/assets/main_logo.png" alt="AK 加速器">
+
+      <nav class="main-tabs" id="mainTabs">
+        <button class="mtab active" data-view="accel" type="button">加速</button>
+        <button class="mtab" data-view="library" type="button">游戏库</button>
+      </nav>
+
+      <div class="caption-search">
+        <i class="search-ico"></i>
+        <input id="gameKeyword" type="search" placeholder="搜索游戏" autocomplete="off">
+      </div>
+
+      <button id="btnLoginOpen" class="btn-login" type="button">登录</button>
+      <button id="userAvatar" class="avatar hidden" type="button" title="账户信息"></button>
+
+      <div class="win-tools">
+        <button id="btnSettings" class="win-tool ico-setting" type="button" title="设置"></button>
+      </div>
+    </header>
+
+    <!-- ============ 左栏 我的游戏 190x675 @30,95 ============ -->
+    <aside class="sidebar">
+      <div id="gameList" class="game-list">
+        <p class="empty">正在加载游戏…</p>
+      </div>
+      <button id="btnAllGame" class="allgame" type="button">
+        <i class="allgame-ico"></i><em>我的游戏</em>
+      </button>
+      <p id="freeTip" class="free-tip hidden">免费时间段（北京时间）<em>00:00-14:00</em></p>
+    </aside>
+
+    <!-- ============ 工作区 968x720 @230,80 ============ -->
+    <main class="workspace">
+
+      <!-- ---------- 内页1：游戏详情 ---------- -->
+      <section id="pageGame" class="page page-game">
+        <div id="msgBar" class="msg-bar hidden">
+          <i class="msg-tip"></i>
+          <span id="msgText"></span>
+        </div>
+
+        <h1 id="gameName" class="gname">选择左侧游戏</h1>
+
+        <p class="gplatform">
+          <span id="gameMeta">尚未选择游戏</span>
+        </p>
+
+        <p id="gameDate" class="gdate"></p>
+
+        <div class="gbtns">
+          <button id="btnPickArea" class="gbtn gbtn-sel" type="button">选择区服</button>
+          <button id="btnGameSpeed" class="gbtn gbtn-speed" type="button">加速游戏</button>
+        </div>
+
+        <section class="user-card">
+          <h3 class="uc-title">会员时长</h3>
+          <div class="uc-time">
+            <b id="userHours">0</b><span>时</span>
+            <b id="userMinutes">0</b><span>分</span>
+            <!-- XML：同尺寸按钮 [10,8 60x26，按时长状态显示其一 -->
+            <button id="userLogin" class="uc-action" type="button">登录</button>
+            <button id="userBuy" class="uc-action hidden" type="button">开通</button>
+            <button id="userStart" class="uc-action is-time hidden" type="button">恢复</button>
+            <button id="userStop" class="uc-action is-stop hidden" type="button">暂停</button>
+          </div>
+          <p class="uc-expire">会员到期 <em id="acctVip">—</em></p>
+        </section>
+      </section>
+
+      <!-- ---------- 内页2：加速详情 ---------- -->
+      <section id="pageAccel" class="page page-accel hidden">
+        <div class="accel-main">
+          <div id="accelThumb" class="accel-thumb"></div>
+
+          <div class="accel-name">
+            <i class="exip-ico"></i>
+            <h1 id="gameNameAccel">—</h1>
+          </div>
+
+          <div class="node-bar" id="nodeBar">
+            <i class="nb-ico"></i>
+            <span class="nb-text" id="nodeBarText">未选择区服 / 节点</span>
+            <button id="btnSwitchArea" class="nb-btn nb-change" type="button" title="切换区服"><i class="change-ico"></i></button>
+            <i class="nb-div"></i>
+            <button class="nb-btn nb-star" type="button" title="收藏该节点"></button>
+          </div>
+
+          <!-- XML：unitWnd 22px bold 数值 + unitFont 12px 单位（unitPos 0,7） -->
+          <div class="metrics">
+            <div class="metric m1"><b><span id="metricDelay">—</span><i class="mu" id="metricDelayUnit"></i></b><em>实时延迟</em></div>
+            <div class="metric m2"><b><span id="metricLoss">—</span><i class="mu" id="metricLossUnit"></i></b><em>实时丢包</em></div>
+            <div class="metric m3"><b><span id="metricPlat">—</span><i class="mu" id="metricPlatUnit"></i></b><em>同时加速</em></div>
+            <div class="metric m4"><b><span id="metricFlow">—</span><i class="mu" id="metricFlowUnit"></i></b><em>加速流量</em></div>
+          </div>
+
+          <div class="netpanel">
+            <i class="net-ico net-pc"></i>
+            <i class="net-arrow a1"></i>
+            <i class="net-ico net-accel"></i>
+            <i class="net-arrow a2"></i>
+            <i class="net-ico net-server"></i>
+
+            <span class="net-label l1">电脑</span>
+            <span class="net-label l2">专线</span>
+            <span class="net-label l3">服务器</span>
+
+            <span class="net-sub s1">本地网络</span>
+            <span class="net-sub s2">加速网络</span>
+
+            <span class="net-sub s3">Ping:</span><b class="net-val v1" id="avgDelay">—</b>
+            <span class="net-sub s4">Loss:</span><b class="net-val v2" id="avgLoss">—</b>
+            <span class="net-sub s5">Ping:</span><b class="net-val v3">—</b>
+            <span class="net-sub s6">Loss:</span><b class="net-val v4">—</b>
+          </div>
+
+          <button id="btnAccelStart" class="accel-btn btn-start" type="button">启动游戏</button>
+          <button id="btnAccelStop" class="accel-btn btn-stop" type="button" disabled>
+            <i class="bolt-ico"></i><span id="stopDuration">00:00:00</span>
+          </button>
+
+          <div id="chartBars" class="chart-bars"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ============ 登录弹窗 755x425 ============ -->
+  <div id="loginModal" class="overlay hidden">
+    <div class="dlg login-dlg">
+      <img class="login-art" src="/assets/login_logo.jpg" alt="">
+      <div class="login-panel">
+        <button id="btnCloseLogin" class="login-close" type="button" title="关闭"></button>
+        <h2 id="loginTitle" class="login-title">登录AK加速器</h2>
+
+        <div class="login-body" data-panel="phone">
+          <input id="phoneInput" class="lg-input lg-phone" type="tel" maxlength="11" placeholder="请输入手机号" autocomplete="tel">
+          <input id="codeInput" class="lg-input lg-code" type="text" inputmode="numeric" maxlength="6" placeholder="请输入验证码" autocomplete="off">
+          <i class="lg-divider"></i>
+          <button id="btnSendCode" class="send-code" type="button">发送验证码</button>
+          <p id="loginError" class="login-error">手机号仅用于登录 AK 账号</p>
+          <button id="btnPhoneLogin" class="lg-submit" type="button">登录/注册</button>
+          <button id="btnWechatMode" class="wechat-entry" type="button" title="公众号登录"></button>
+          <i class="recommend-badge"><em>推荐</em></i>
+          <p class="agree">登录/注册即表示同意<a href="javascript:;" data-tip="agreement">《用户协议》</a>及<a href="javascript:;" data-tip="privacy">《隐私政策》</a></p>
+        </div>
+
+        <div class="login-body hidden" data-panel="qr">
+          <div class="qr-wrap">
+            <div id="qrBox" class="qr-box" title="点击刷新二维码">
+              <img id="qrImage" alt="二维码">
+              <img class="qr-loading" id="qrLoading" src="/assets/loading.png" alt="">
+              <span id="qrHint" class="qr-hint"></span>
+            </div>
+            <div id="qrMask" class="qr-mask hidden">
+              <button id="qrRefresh" class="qr-refresh" type="button" title="刷新二维码"></button>
+              <span class="qr-expired">二维码已失效</span>
+            </div>
+            <img id="qrSuccess" class="qr-success hidden" src="/assets/qr_success.png" alt="">
+          </div>
+          <p class="qr-tips"><span>微信扫码关注</span><b>AK加速器</b><span>快速登录</span></p>
+          <button class="qr-phone-btn" type="button" data-mode="phone" title="手机号登录"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 区服 / 节点弹窗 724x425 ============ -->
+  <div id="nodeModal" class="overlay hidden">
+    <div class="dlg node-dlg">
+      <span class="dlg-title">设置区服节点</span>
+      <button id="btnNodeReload" class="dlg-ico ico-reload" type="button" title="重新加载节点"></button>
+      <button id="btnCloseNode" class="dlg-ico ico-dlgclose" type="button" title="关闭"></button>
+      <i class="dlg-hr"></i>
+
+      <div class="area-col">
+        <p class="col-tip">区服</p>
+        <div id="areaList" class="area-list">
+          <p class="empty">选择游戏后加载区服</p>
+        </div>
+      </div>
+      <i class="col-line"></i>
+
+      <div class="node-col">
+        <p class="col-tip nc-tip">节点</p>
+        <button class="recent-btn" type="button">最近使用</button>
+        <div class="node-search"><input id="nodeSearch" type="search" placeholder="搜索节点" autocomplete="off"></div>
+
+        <div class="node-table">
+          <div class="node-head-row">
+            <span class="h1">节点</span>
+            <span class="h2">延迟</span>
+            <span class="h3">丢包</span>
+            <span class="h4">状态</span>
+            <span class="h5"></span>
+          </div>
+          <div id="nodeList" class="node-rows">
+            <p class="empty">请选择区服</p>
+          </div>
+        </div>
+      </div>
+
+      <footer class="node-foot">
+        <i class="foot-logo"></i>
+        <div class="foot-names">
+          <span id="selectedGame" class="foot-game">未选择游戏</span>
+          <span id="selectedNode" class="foot-node"></span>
+        </div>
+        <button id="btnQuickAccel" class="quick-btn" type="button">一键加速</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- ============ 设置弹窗 ============ -->
+  <div id="settingsModal" class="overlay hidden">
+    <div class="dlg settings-dlg">
+      <span class="dlg-title">高级设置 / 接口校准</span>
+      <button id="btnCloseSettings" class="dlg-ico ico-dlgclose" type="button" title="关闭"></button>
+      <i class="dlg-hr"></i>
+      <div class="settings-body">
+        <p class="col-tip">修改后点击保存；端口变更需重启 akd。接口地址可用于抓包校准。</p>
+        <textarea id="configText" spellcheck="false" placeholder='{"listen_port":8080}'></textarea>
+      </div>
+      <footer class="settings-foot">
+        <button id="btnConfigLoad" class="sf-btn" type="button">重新读取</button>
+        <button id="btnConfigSave" class="sf-btn primary" type="button">保存配置</button>
+        <button id="btnLogout" class="sf-btn logout-btn hidden" type="button">退出登录</button>
+      </footer>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+</div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

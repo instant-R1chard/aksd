@@ -1,0 +1,220 @@
+#define _GNU_SOURCE
+#include "akd.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SET(field, value) snprintf(ctx->cfg.field, sizeof(ctx->cfg.field), "%s", value)
+
+static void set_if(json_object *root, const char *key, char *dst, size_t dst_size)
+{
+    json_object *v = NULL;
+    if (root && json_object_object_get_ex(root, key, &v) && v &&
+        json_object_is_type(v, json_type_string)) {
+        snprintf(dst, dst_size, "%s", json_object_get_string(v));
+    }
+}
+
+static void set_int_if(json_object *root, const char *key, int *dst)
+{
+    json_object *v = NULL;
+    if (root && json_object_object_get_ex(root, key, &v) && v) {
+        if (json_object_is_type(v, json_type_int)) {
+            *dst = json_object_get_int(v);
+        } else if (json_object_is_type(v, json_type_string)) {
+            *dst = atoi(json_object_get_string(v));
+        }
+    }
+}
+
+static void set_bool_if(json_object *root, const char *key, bool *dst)
+{
+    json_object *v = NULL;
+    if (root && json_object_object_get_ex(root, key, &v) && v) {
+        if (json_object_is_type(v, json_type_boolean)) {
+            *dst = json_object_get_boolean(v) ? true : false;
+        } else if (json_object_is_type(v, json_type_string)) {
+            const char *s = json_object_get_string(v);
+            *dst = (strcmp(s, "1") == 0 || strcmp(s, "true") == 0);
+        }
+    }
+}
+
+void akd_config_defaults(akd_ctx_t *ctx)
+{
+    memset(&ctx->cfg, 0, sizeof(ctx->cfg));
+
+    SET(data_dir, "/etc/akd");
+    SET(web_dir, "/usr/share/akd/www");
+    ctx->cfg.listen_port = 8080;
+    ctx->cfg.socks_port = 1080;
+    ctx->cfg.enable_socks = true;
+    ctx->cfg.debug = false;
+
+    SET(client_type, "1");
+    SET(client_version, "2.0.3");
+    SET(channel_number, "1000");
+    SET(vid_hash, "");
+    SET(brand, "AK");
+    SET(net_bar_id, "0");
+    SET(app_flag, "0");
+    SET(bits_mode, "plain");
+    SET(customer_header, "");
+
+    SET(url_login_send, "https://api-login.akspeedy.com/api/v1/yb_login/gw/login_send");
+    SET(url_login_phone, "https://api-login.akspeedy.com/api/v1/yb_login/gw/login_phone");
+    SET(url_pc_login, "https://api-login.akspeedy.com/api/v1/yb_login/pc/login");
+    SET(url_qr_ticket, "https://api-login.akspeedy.com/api/v1/yb_login/oa/ticket");
+    SET(url_qr_poll, "https://api-login.akspeedy.com/api/v1/yb_login/oa/ticket_user");
+    /* 账户类接口挂在 api-admin-js 基址（AKKernel 单例 +0x64），非 api-login */
+    SET(url_account_flush, "https://api-admin-js.akspeedy.com/api/v1/user/client/flush");
+    SET(url_account_heartbeat, "https://api-admin-js.akspeedy.com/api/v1/user/client/heartbeat");
+    SET(url_account_vip_time, "https://api-admin-js.akspeedy.com/api/v1/user/client/vip_time");
+    SET(url_game_list, "https://new-g-yb.akspeedy.com/api/v1/game/client/list");
+    SET(url_game_default, "https://new-g-yb.akspeedy.com/api/v1/game/yb_default_list");
+    SET(url_game_config, "https://api-common-client.akspeedy.com/api/v1/game/config");
+    SET(url_game_detail, "https://new-g-yb.akspeedy.com/api/v1/game/client/detail");
+    SET(url_nodes, "https://speed-ip.akspeedy.com/api/v1/yb_client/game_speed_ip_node");
+    SET(url_nodes_alt, "https://new-node.akspeedy.com/api/v1/node/by_area_group_node");
+    SET(url_verify, "https://new-g-yb.akspeedy.com/api/v1/verify/accelerate");
+    SET(url_report_start, "https://data-api.akspeedy.com/api/v1/send/start");
+    SET(url_report_data, "https://data-api.akspeedy.com/api/v1/send/data_send");
+    SET(url_report_stop, "https://data-api.akspeedy.com/api/v1/send/yb_stop_speed_data");
+}
+
+static void set_url_if(json_object *root, json_object *urls,
+                       const char *short_key, const char *flat_key,
+                       char *dst, size_t dst_size)
+{
+    set_if(root, flat_key, dst, dst_size);
+    if (urls && json_object_is_type(urls, json_type_object)) {
+        set_if(urls, short_key, dst, dst_size);
+    }
+}
+
+int akd_config_load(akd_ctx_t *ctx, const char *path)
+{
+    size_t size = 0;
+    char *text = akd_read_file(path, &size);
+    if (!text) {
+        return -1;
+    }
+    json_object *root = json_tokener_parse(text);
+    free(text);
+    if (!root) {
+        return -1;
+    }
+
+    set_if(root, "data_dir", ctx->cfg.data_dir, sizeof(ctx->cfg.data_dir));
+    set_if(root, "web_dir", ctx->cfg.web_dir, sizeof(ctx->cfg.web_dir));
+    set_int_if(root, "listen_port", &ctx->cfg.listen_port);
+    set_int_if(root, "socks_port", &ctx->cfg.socks_port);
+    set_bool_if(root, "enable_socks", &ctx->cfg.enable_socks);
+    set_bool_if(root, "debug", &ctx->cfg.debug);
+
+    set_if(root, "client_type", ctx->cfg.client_type, sizeof(ctx->cfg.client_type));
+    set_if(root, "client_version", ctx->cfg.client_version, sizeof(ctx->cfg.client_version));
+    set_if(root, "channel_number", ctx->cfg.channel_number, sizeof(ctx->cfg.channel_number));
+    set_if(root, "vid_hash", ctx->cfg.vid_hash, sizeof(ctx->cfg.vid_hash));
+    set_if(root, "brand", ctx->cfg.brand, sizeof(ctx->cfg.brand));
+    set_if(root, "net_bar_id", ctx->cfg.net_bar_id, sizeof(ctx->cfg.net_bar_id));
+    set_if(root, "app_flag", ctx->cfg.app_flag, sizeof(ctx->cfg.app_flag));
+    set_if(root, "bits_mode", ctx->cfg.bits_mode, sizeof(ctx->cfg.bits_mode));
+    set_if(root, "customer_header", ctx->cfg.customer_header, sizeof(ctx->cfg.customer_header));
+
+    json_object *urls = NULL;
+    json_object_object_get_ex(root, "urls", &urls);
+
+    set_url_if(root, urls, "login_send", "url_login_send", ctx->cfg.url_login_send, sizeof(ctx->cfg.url_login_send));
+    set_url_if(root, urls, "login_phone", "url_login_phone", ctx->cfg.url_login_phone, sizeof(ctx->cfg.url_login_phone));
+    set_url_if(root, urls, "pc_login", "url_pc_login", ctx->cfg.url_pc_login, sizeof(ctx->cfg.url_pc_login));
+    set_url_if(root, urls, "qr_ticket", "url_qr_ticket", ctx->cfg.url_qr_ticket, sizeof(ctx->cfg.url_qr_ticket));
+    set_url_if(root, urls, "qr_poll", "url_qr_poll", ctx->cfg.url_qr_poll, sizeof(ctx->cfg.url_qr_poll));
+    set_url_if(root, urls, "account_flush", "url_account_flush", ctx->cfg.url_account_flush, sizeof(ctx->cfg.url_account_flush));
+    set_url_if(root, urls, "account_heartbeat", "url_account_heartbeat", ctx->cfg.url_account_heartbeat, sizeof(ctx->cfg.url_account_heartbeat));
+    set_url_if(root, urls, "account_vip_time", "url_account_vip_time", ctx->cfg.url_account_vip_time, sizeof(ctx->cfg.url_account_vip_time));
+    set_url_if(root, urls, "game_list", "url_game_list", ctx->cfg.url_game_list, sizeof(ctx->cfg.url_game_list));
+    set_url_if(root, urls, "game_default", "url_game_default", ctx->cfg.url_game_default, sizeof(ctx->cfg.url_game_default));
+    set_url_if(root, urls, "game_config", "url_game_config", ctx->cfg.url_game_config, sizeof(ctx->cfg.url_game_config));
+    set_url_if(root, urls, "game_detail", "url_game_detail", ctx->cfg.url_game_detail, sizeof(ctx->cfg.url_game_detail));
+    set_url_if(root, urls, "nodes", "url_nodes", ctx->cfg.url_nodes, sizeof(ctx->cfg.url_nodes));
+    set_url_if(root, urls, "nodes_alt", "url_nodes_alt", ctx->cfg.url_nodes_alt, sizeof(ctx->cfg.url_nodes_alt));
+    set_url_if(root, urls, "verify", "url_verify", ctx->cfg.url_verify, sizeof(ctx->cfg.url_verify));
+    set_url_if(root, urls, "report_start", "url_report_start", ctx->cfg.url_report_start, sizeof(ctx->cfg.url_report_start));
+    set_url_if(root, urls, "report_data", "url_report_data", ctx->cfg.url_report_data, sizeof(ctx->cfg.url_report_data));
+    set_url_if(root, urls, "report_stop", "url_report_stop", ctx->cfg.url_report_stop, sizeof(ctx->cfg.url_report_stop));
+
+    json_object_put(root);
+    return 0;
+}
+
+int akd_config_save(akd_ctx_t *ctx, const char *path)
+{
+    json_object *root = json_object_new_object();
+
+    json_object_object_add(root, "data_dir", json_object_new_string(ctx->cfg.data_dir));
+    json_object_object_add(root, "web_dir", json_object_new_string(ctx->cfg.web_dir));
+    json_object_object_add(root, "listen_port", json_object_new_int(ctx->cfg.listen_port));
+    json_object_object_add(root, "socks_port", json_object_new_int(ctx->cfg.socks_port));
+    json_object_object_add(root, "enable_socks", json_object_new_boolean(ctx->cfg.enable_socks));
+    json_object_object_add(root, "debug", json_object_new_boolean(ctx->cfg.debug));
+
+    json_object_object_add(root, "client_type", json_object_new_string(ctx->cfg.client_type));
+    json_object_object_add(root, "client_version", json_object_new_string(ctx->cfg.client_version));
+    json_object_object_add(root, "channel_number", json_object_new_string(ctx->cfg.channel_number));
+    json_object_object_add(root, "vid_hash", json_object_new_string(ctx->cfg.vid_hash));
+    json_object_object_add(root, "brand", json_object_new_string(ctx->cfg.brand));
+    json_object_object_add(root, "net_bar_id", json_object_new_string(ctx->cfg.net_bar_id));
+    json_object_object_add(root, "app_flag", json_object_new_string(ctx->cfg.app_flag));
+    json_object_object_add(root, "bits_mode", json_object_new_string(ctx->cfg.bits_mode));
+    json_object_object_add(root, "customer_header", json_object_new_string(ctx->cfg.customer_header));
+
+    json_object_object_add(root, "url_login_send", json_object_new_string(ctx->cfg.url_login_send));
+    json_object_object_add(root, "url_login_phone", json_object_new_string(ctx->cfg.url_login_phone));
+    json_object_object_add(root, "url_pc_login", json_object_new_string(ctx->cfg.url_pc_login));
+    json_object_object_add(root, "url_qr_ticket", json_object_new_string(ctx->cfg.url_qr_ticket));
+    json_object_object_add(root, "url_qr_poll", json_object_new_string(ctx->cfg.url_qr_poll));
+    json_object_object_add(root, "url_account_flush", json_object_new_string(ctx->cfg.url_account_flush));
+    json_object_object_add(root, "url_account_heartbeat", json_object_new_string(ctx->cfg.url_account_heartbeat));
+    json_object_object_add(root, "url_account_vip_time", json_object_new_string(ctx->cfg.url_account_vip_time));
+    json_object_object_add(root, "url_game_list", json_object_new_string(ctx->cfg.url_game_list));
+    json_object_object_add(root, "url_game_default", json_object_new_string(ctx->cfg.url_game_default));
+    json_object_object_add(root, "url_game_config", json_object_new_string(ctx->cfg.url_game_config));
+    json_object_object_add(root, "url_game_detail", json_object_new_string(ctx->cfg.url_game_detail));
+    json_object_object_add(root, "url_nodes", json_object_new_string(ctx->cfg.url_nodes));
+    json_object_object_add(root, "url_nodes_alt", json_object_new_string(ctx->cfg.url_nodes_alt));
+    json_object_object_add(root, "url_verify", json_object_new_string(ctx->cfg.url_verify));
+    json_object_object_add(root, "url_report_start", json_object_new_string(ctx->cfg.url_report_start));
+    json_object_object_add(root, "url_report_data", json_object_new_string(ctx->cfg.url_report_data));
+    json_object_object_add(root, "url_report_stop", json_object_new_string(ctx->cfg.url_report_stop));
+
+    const char *text = json_object_to_json_string_ext(root, JSON_C_TO_STRING_PRETTY);
+    int ret = akd_write_file(path, text, strlen(text));
+    json_object_put(root);
+    return ret;
+}
+
+void akd_config_apply_env(akd_ctx_t *ctx)
+{
+    const char *env;
+    if ((env = getenv("AKD_DATA_DIR")) && *env) {
+        SET(data_dir, env);
+    }
+    if ((env = getenv("AKD_WEB_DIR")) && *env) {
+        SET(web_dir, env);
+    }
+    if ((env = getenv("AKD_PORT")) && *env) {
+        ctx->cfg.listen_port = atoi(env);
+    }
+    if ((env = getenv("AKD_SOCKS_PORT")) && *env) {
+        ctx->cfg.socks_port = atoi(env);
+    }
+    if ((env = getenv("AKD_ENABLE_SOCKS")) && *env) {
+        ctx->cfg.enable_socks = (strcmp(env, "0") != 0 &&
+                                 strcmp(env, "false") != 0);
+    }
+    if ((env = getenv("AKD_DEBUG")) && *env) {
+        ctx->cfg.debug = (strcmp(env, "0") != 0);
+    }
+}

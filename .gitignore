@@ -1,0 +1,15 @@
+# 仓库根 = 本目录（fw/），逆向工程文件在工作区另一侧，不在仓库内
+
+# ---- 编译产物 / SDK 缓存 ----
+output/
+build/
+dist/
+sdk/
+*.ipk
+*.apk
+*.tar.gz
+*.tar.zst
+*.tar.xz
+
+# ---- 调试服务运行数据 ----
+debug/data/

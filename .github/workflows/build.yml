@@ -1,0 +1,120 @@
+name: build-openwrt
+
+# 拉官方 SDK，交叉编译 akd + 打包 LuCI 插件，产出 ipk(<=23.05) / apk(>=24.10)
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'luci/**'
+      - 'openwrt/**'
+      - '.github/workflows/build.yml'
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.release }} / ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ---- 23.05.x：opkg / .ipk ----
+          - { release: '23.05.5', target: 'x86/64',            slug: x86_64,        fmt: ipk }
+          - { release: '23.05.5', target: 'ramips/mt7621',     slug: ramips-mt7621, fmt: ipk }
+          - { release: '23.05.5', target: 'ramips/mt7620',     slug: ramips-mt7620, fmt: ipk }
+          - { release: '23.05.5', target: 'ipq806x/generic',   slug: ipq806x,       fmt: ipk }
+          # ---- 24.10.x：apk-tools / .apk ----
+          - { release: '24.10.1', target: 'x86/64',            slug: x86_64,        fmt: apk }
+          - { release: '24.10.1', target: 'mediatek/filogic',  slug: mediatek-filogic, fmt: apk }
+          - { release: '24.10.1', target: 'ramips/mt7621',     slug: ramips-mt7621, fmt: apk }
+          - { release: '24.10.1', target: 'mvebu/cortexa9',    slug: mvebu-cortexa9, fmt: apk }
+
+    env:
+      SDK: ${{ runner.temp }}/sdk
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装宿主依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl zstd xz-utils file binutils python3
+
+      - name: 解析 SDK 下载地址
+        id: sdk
+        env:
+          REL: ${{ matrix.release }}
+          TGT: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          BASE="https://downloads.openwrt.org/releases/${REL}/targets/${TGT}"
+          FILE=$(curl -fsSL "$BASE/" \
+            | grep -oE 'openwrt-sdk-[^"<>[:space:]]+Linux-x86_64\.tar\.(xz|zst|gz)' \
+            | sort -u | head -n1)
+          if [ -z "$FILE" ]; then
+            echo "::error::$BASE 下没有 Linux-x86_64 SDK"
+            exit 1
+          fi
+          echo "url=$BASE/$FILE" >> "$GITHUB_OUTPUT"
+          echo "SDK: $FILE"
+
+      - name: 下载并解压 SDK
+        run: |
+          set -euo pipefail
+          mkdir -p "$SDK"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/sdk.tar" "${{ steps.sdk.outputs.url }}"
+          case "${{ steps.sdk.outputs.url }}" in
+            *.tar.zst) tar --zstd -xf "$RUNNER_TEMP/sdk.tar" -C "$SDK" --strip-components=1 ;;
+            *)         tar -xf       "$RUNNER_TEMP/sdk.tar" -C "$SDK" --strip-components=1 ;;
+          esac
+
+      - name: 装配 package/luci-app-akd
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE"
+          mkdir -p "$SDK/package/luci-app-akd"
+          cp    "$SRC/openwrt/luci-app-akd/Makefile" "$SDK/package/luci-app-akd/Makefile"
+          cp -R "$SRC/src/akd"                       "$SDK/package/luci-app-akd/src"
+          cp -R "$SRC/luci/root"                      "$SDK/package/luci-app-akd/luci-root"
+          chmod +x "$SDK/package/luci-app-akd/luci-root/etc/init.d/akd" \
+                   "$SDK/package/luci-app-akd/luci-root/etc/uci-defaults/akd"
+          find "$SDK/package/luci-app-akd" -maxdepth 2
+
+      - name: 安装 feeds 并生成配置
+        working-directory: ${{ env.SDK }}
+        run: |
+          set -euo pipefail
+          if [ -x scripts/feeds ]; then
+            ./scripts/feeds update -a
+            ./scripts/feeds install -a || echo "::warning::feeds 部分安装失败，继续尝试编译"
+          fi
+          make defconfig
+
+      - name: 编译
+        working-directory: ${{ env.SDK }}
+        run: make package/luci-app-akd/compile V=s -j"$(nproc)"
+
+      - name: 收集并校验产物
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          find "$SDK/bin/packages" -type f -name 'luci-app-akd*' -exec cp -v {} out/ \;
+          if [ -z "$(ls -A out 2>/dev/null)" ]; then
+            echo "::error::没有生成 ipk/apk，检查上方 make 日志"
+            exit 1
+          fi
+          file out/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-akd-${{ matrix.release }}-${{ matrix.slug }}-${{ matrix.fmt }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,5 @@
+[debug] AK 调试服务已启动
+[debug] UI/API : http://127.0.0.1:8080
+[debug] Web 目录: c:\Users\132\AKWork\src\akd\www
+[debug] guid    : f792a7e4-8df8-4daf-9e13-1d7863092f27
+[debug] 说明    : 本服务不实现 SOCKS5 数据面，仅校验 AK 接口契约
