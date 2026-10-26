@@ -7,8 +7,8 @@
 #   ./build_openwrt.sh --release SNAPSHOT --targets x86/64
 #
 # 说明：
-#   - 23.05.x 及更早：SDK 产出 .ipk（opkg）
-#   - 24.10.x / SNAPSHOT：SDK 产出 .apk（apk-tools 3）
+#   - 24.10.x 及更早：SDK 产出 .ipk（opkg）；24.10 的 CONFIG_USE_APK 在 Kconfig 里 depends on BROKEN，开不出 apk
+#   - 25.12.x / SNAPSHOT：SDK 产出 .apk（apk-tools 3）
 #   - 官方镜像只存在完整 patch 号（24.10 / 24.10.0 → 400），脚本会自动兜底到 24.10.1
 #   - 24.10.5 部分 target 只有 openwrt-toolchain-*（缺 musl 运行库），完整 SDK 请用 24.10.1
 #   - SDK 缓存在 ./sdk/，产物汇总到 ./dist/<release>/<target>/
@@ -40,7 +40,7 @@ usage() {
   --targets <列表>   逗号分隔的 target 路径，默认 x86/64,ramips/mt7621
   --jobs <n>         并行数，默认 nproc
 
-23.05.x 及更早产出 .ipk（opkg）；24.10.x / SNAPSHOT 产出 .apk。
+23.05.x / 24.10.x 产出 .ipk（opkg）；25.12.x / SNAPSHOT 产出 .apk。
 SDK 缓存在 ./sdk/，产物汇总到 ./dist/<release>/<target>/。
 EOF
 }

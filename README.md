@@ -52,10 +52,10 @@ re/                         逆向工程区（样本、反编译导出、截图�
 `.github/workflows/build.yml` 拉官方 SDK 矩阵编译，产物直接下载：
 
 - Actions → `build-openwrt` → Run workflow（或推 `v*` tag）
-- Artifacts 命名：`luci-app-akd-<release>-<target>-<fmt>`
-- 矩阵：`23.05.5`（ipk）× x86_64 / ramips-mt7621 / ramips-mt7620 / ipq806x，
-  `24.10.1`（apk）× x86_64 / mediatek-filogic / ramips-mt7621 / mvebu-cortexa9
-- 增删架构只改 `matrix.include`
+- Artifacts 命名：`luci-app-akd-<release>-<arch>-<fmt>`（如 `luci-app-akd-25.12.5-aarch64_cortex-a53-apk`）
+- 矩阵：`25.12.5`（apk）只编两个架构 —— `x86/64`（x86_64）与 `mediatek/filogic`（aarch64_cortex-a53）
+- 格式由 release 决定：**24.10 及更早只能产出 ipk，25.12 起才产出 apk**
+  （24.10 SDK 的 `CONFIG_USE_APK` 在 Kconfig 里 `depends on BROKEN`，强开也只出 ipk）
 
 ### 备选：本机 SDK
 
@@ -65,11 +65,11 @@ Ubuntu 上先装工具：`sudo apt install -y build-essential curl zstd xz-utils
 一次产出正确架构的 ipk / apk。
 
 ```bash
-# 23.05.x 及更早 -> ipk
-./build_openwrt.sh --release 23.05.5 --targets ramips/mt7621,x86/64
+# apk（x86_64 / aarch64_cortex-a53，对应 CI 矩阵）
+./build_openwrt.sh --release 25.12.5 --targets x86/64,mediatek/filogic
 
-# 24.10 系列 -> apk（写具体 patch 号；24.10 / 24.10.0 在镜像上不存在）
-./build_openwrt.sh --release 24.10.1 --targets mediatek/filogic,x86/64
+# 需要 opkg 老固件时，换 24.10 及更早的 release 即可自动产出 ipk
+./build_openwrt.sh --release 24.10.1 --targets x86/64,mediatek/filogic
 ```
 
 产物汇总在 `dist/<release>/<target>/`（含 `MANIFEST.txt`）。
@@ -77,10 +77,10 @@ Ubuntu 上先装工具：`sudo apt install -y build-essential curl zstd xz-utils
 ## 路由器部署
 
 ```bash
-# 23.05 及更早（opkg）
-opkg install luci-app-akd_3.0.0-1_mipsel_24kc.ipk
-# 24.10+（apk，本地包未签名）
-apk add --allow-untrusted luci-app-akd-24.10.1-x86_64-apk
+# 24.10 及更早（opkg）
+opkg install luci-app-akd_3.0.0-r1_x86_64.ipk
+# 25.12 起（apk，本地包未签名）
+apk add --allow-untrusted luci-app-akd-3.0.0-r1.apk
 
 # 首次配置
 uci set akd.main.listen_port='8080'

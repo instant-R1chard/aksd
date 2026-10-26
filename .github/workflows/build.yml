@@ -25,16 +25,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # ---- 23.05.x：opkg / .ipk ----
-          - { release: '23.05.5', target: 'x86/64',            slug: x86_64,        fmt: ipk }
-          - { release: '23.05.5', target: 'ramips/mt7621',     slug: ramips-mt7621, fmt: ipk }
-          - { release: '23.05.5', target: 'ramips/mt7620',     slug: ramips-mt7620, fmt: ipk }
-          - { release: '23.05.5', target: 'ipq806x/generic',   slug: ipq806x,       fmt: ipk }
-          # ---- 24.10.x：apk-tools / .apk ----
-          - { release: '24.10.1', target: 'x86/64',            slug: x86_64,        fmt: apk }
-          - { release: '24.10.1', target: 'mediatek/filogic',  slug: mediatek-filogic, fmt: apk }
-          - { release: '24.10.1', target: 'ramips/mt7621',     slug: ramips-mt7621, fmt: apk }
-          - { release: '24.10.1', target: 'mvebu/cortexa9',    slug: mvebu-cortexa9, fmt: apk }
+          # ---- 25.12.x：apk-tools -> .apk（x86_64 / aarch64_cortex-a53 两个架构）----
+          - { release: '25.12.5', target: 'x86/64',           slug: x86_64,            fmt: apk }
+          - { release: '25.12.5', target: 'mediatek/filogic', slug: aarch64_cortex-a53, fmt: apk }
 
     # 放在工作区内便于整目录缓存（job 级 env 不支持 runner.temp 等上下文）
     env:
@@ -107,12 +100,16 @@ jobs:
             ./scripts/feeds update -a
             ./scripts/feeds install -a || echo "::warning::feeds 部分安装失败，继续尝试编译"
           fi
-          # 关键：24.10 SDK 的 defconfig 默认不启用 apk，不显式打开只会产出 ipk
-          if [ "${{ matrix.fmt }}" = "apk" ]; then
-            sed -i '/CONFIG_USE_APK/d' .config
-            echo "CONFIG_USE_APK=y" >> .config
-          fi
           make defconfig
+          # 产物格式由 SDK 分支决定，不要在 24.10 上强开 CONFIG_USE_APK（该符号 depends on BROKEN）
+          case "${{ matrix.release }}" in
+            25.*) PKG_FMT=apk ;;
+            *)    PKG_FMT=ipk ;;
+          esac
+          if [ "$PKG_FMT" != "${{ matrix.fmt }}" ]; then
+            echo "::error::release ${{ matrix.release }} 只能产出 $PKG_FMT（opkg 见 24.10 及更早，apk 见 25.12 起），与矩阵声明的 ${{ matrix.fmt }} 不符"
+            exit 1
+          fi
 
       - name: 编译
         run: |
@@ -127,7 +124,7 @@ jobs:
           # 严格按矩阵声明的格式匹配，防止 24.10 误产的 ipk 混进 apk 工件
           find "$SDK/bin/packages" -type f -name "luci-app-akd*.${{ matrix.fmt }}" -exec cp -v {} out/ \;
           if [ -z "$(ls -A out 2>/dev/null)" ]; then
-            echo "::error::没有生成 .${{ matrix.fmt }} 包，检查 make 日志及 CONFIG_USE_APK 设置"
+            echo "::error::没有生成 .${{ matrix.fmt }} 包（release ${{ matrix.release }} 应产出对应格式），检查 make 日志"
             exit 1
           fi
           file out/*
