@@ -80,7 +80,7 @@ Ubuntu 上先装工具：`sudo apt install -y build-essential curl zstd xz-utils
 # 23.05 及更早（opkg）
 opkg install luci-app-akd_3.0.0-1_mipsel_24kc.ipk
 # 24.10+（apk，本地包未签名）
-apk add --allow-untrusted luci-app-akd-3.0.0-r1.apk
+apk add --allow-untrusted luci-app-akd-24.10.1-x86_64-apk
 
 # 首次配置
 uci set akd.main.listen_port='8080'
