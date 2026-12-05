@@ -59,6 +59,7 @@ jobs:
           set -euo pipefail
           BASES=(
             "https://downloads.openwrt.org/releases/${REL}/targets/${TGT}"
+            "https://ftp.halifax.rwth-aachen.de/openwrt/releases/${REL}/targets/${TGT}"
             "https://mirrors.aliyun.com/openwrt/releases/${REL}/targets/${TGT}"
           )
           for BASE in "${BASES[@]}"; do
@@ -98,12 +99,13 @@ jobs:
           FILE="${{ steps.sdk.outputs.sdk_file }}"
           BASES=(
             "https://downloads.openwrt.org/releases/${REL}/targets/${TGT}"
+            "https://ftp.halifax.rwth-aachen.de/openwrt/releases/${REL}/targets/${TGT}"
             "https://mirrors.aliyun.com/openwrt/releases/${REL}/targets/${TGT}"
           )
           OK=0
           for BASE in "${BASES[@]}"; do
             echo "::group::下载 SDK $BASE/$FILE"
-            if curl -fL --retry 3 --retry-all-errors --retry-delay 2 --connect-timeout 20 \
+            if curl -fL --retry 1 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 300 \
                  -o "$RUNNER_TEMP/sdk.tar" "$BASE/$FILE"; then
               OK=1
               echo "::endgroup::"
