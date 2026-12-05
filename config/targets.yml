@@ -1,0 +1,28 @@
+{
+  "groups": [
+    {
+      "manager": "ipk",
+      "series": "23.05",
+      "version": "23.05.5",
+      "fmt": "ipk",
+      "targets": [
+        { "target": "x86/64",          "slug": "x86_64" },
+        { "target": "ramips/mt7621",   "slug": "ramips-mt7621" },
+        { "target": "ramips/mt7620",   "slug": "ramips-mt7620" },
+        { "target": "ipq806x/generic", "slug": "ipq806x" }
+      ]
+    },
+    {
+      "manager": "apk",
+      "series": "25.12",
+      "version": "25.12.0",
+      "fmt": "apk",
+      "targets": [
+        { "target": "x86/64",            "slug": "x86_64" },
+        { "target": "mediatek/filogic",  "slug": "mediatek-filogic" },
+        { "target": "ramips/mt7621",     "slug": "ramips-mt7621" },
+        { "target": "mvebu/cortexa9",    "slug": "mvebu-cortexa9" }
+      ]
+    }
+  ]
+}

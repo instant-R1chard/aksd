@@ -1,6 +1,11 @@
 name: build-openwrt
 
-# 拉官方 SDK，交叉编译 akd + 打包 LuCI 插件，产出 ipk(<=23.05) / apk(>=24.10)
+# OpenWrt 多架构构建基础设施
+#   prepare  : 解析 config/targets.yml（唯一 target 配置源）+ latest 版本解析
+#   build-ipk: IPK 组矩阵（每个 target 独立 job / 独立缓存）
+#   build-apk: APK 组矩阵（每个 target 独立 job / 独立缓存）
+#   release  : 汇总全部 Artifact、生成 SHA256SUMS、统一 Release
+# 分层缓存：SDK 压缩包（不受源码变化影响）/ dl/ / ccache / Artifact（不缓存）
 on:
   workflow_dispatch:
   push:
@@ -10,37 +15,84 @@ on:
       - 'src/**'
       - 'luci/**'
       - 'openwrt/**'
+      - 'config/**'
+      - 'scripts/**'
       - '.github/workflows/build.yml'
 
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  build:
-    name: ${{ matrix.release }} / ${{ matrix.target }}
+  # ---------------------------------------------------------------------------
+  # 1) 准备：从 targets.yml 生成两个矩阵，并固定本次 workflow 的实际版本
+  # ---------------------------------------------------------------------------
+  prepare:
+    name: 解析 target 矩阵与版本
+    runs-on: ubuntu-latest
+    outputs:
+      ipk: ${{ steps.matrix.outputs.ipk }}
+      apk: ${{ steps.matrix.outputs.apk }}
+      ipk_version: ${{ steps.matrix.outputs.ipk_version }}
+      apk_version: ${{ steps.matrix.outputs.apk_version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 生成矩阵并解析版本
+        id: matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess
+
+          with open('config/targets.yml', encoding='utf-8') as f:
+              cfg = json.load(f)
+
+          out = open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8')
+          for g in cfg['groups']:
+              mgr = g['manager']
+              series = g['series']
+              version = g['version']
+              targets_csv = ','.join(t['target'] for t in g['targets'])
+
+              if version == 'latest':
+                  version = subprocess.check_output(
+                      ['bash', 'scripts/resolve-version.sh', series, version, targets_csv],
+                      text=True).strip()
+
+              matrix = {
+                  'version': version,
+                  'manager': mgr,
+                  'series': series,
+                  'fmt': g['fmt'],
+                  'include': [
+                      {'target': t['target'], 'slug': t['slug']} for t in g['targets']
+                  ],
+              }
+              out.write(f'{mgr}={json.dumps(matrix, separators=(",", ":"))}\n')
+              out.write(f'{mgr}_version={version}\n')
+              print(f'{mgr}: version={version} targets={targets_csv}')
+          out.close()
+          PY
+
+  # ---------------------------------------------------------------------------
+  # 2) IPK 组：23.05.x / opkg / .ipk
+  # ---------------------------------------------------------------------------
+  build-ipk:
+    name: IPK ${{ needs.prepare.outputs.ipk_version }} / ${{ matrix.target }}
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 4            # 限制并发，避免同时打爆官方下载源导致 503
-      matrix:
-        include:
-          # ---- 23.05.x：opkg / .ipk ----
-          - { release: '23.05.5', target: 'x86/64',            slug: x86_64,           fmt: ipk }
-          - { release: '23.05.5', target: 'ramips/mt7621',     slug: ramips-mt7621,    fmt: ipk }
-          - { release: '23.05.5', target: 'ramips/mt7620',     slug: ramips-mt7620,    fmt: ipk }
-          - { release: '23.05.5', target: 'ipq806x/generic',   slug: ipq806x,          fmt: ipk }
-          # ---- 24.10.x：apk-tools / .apk ----
-          - { release: '24.10.1', target: 'x86/64',            slug: x86_64,           fmt: apk }
-          - { release: '24.10.1', target: 'mediatek/filogic',  slug: mediatek-filogic, fmt: apk }
-          - { release: '24.10.1', target: 'ramips/mt7621',     slug: ramips-mt7621,    fmt: apk }
-          - { release: '24.10.1', target: 'mvebu/cortexa9',    slug: mvebu-cortexa9,   fmt: apk }
-
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.prepare.outputs.ipk) }}
     env:
       SDK: ${{ github.workspace }}/sdk
-      # SDK 在 ubuntu-latest 上把 GNU install 误判为缺失；其官方提示用 FORCE=1 绕过 prereq
-      FORCE: 1
 
     steps:
       - uses: actions/checkout@v4
@@ -48,115 +100,61 @@ jobs:
       - name: 安装宿主依赖
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential curl zstd xz-utils file binutils python3 coreutils
+          sudo apt-get install -y \
+            build-essential curl zstd xz-utils file binutils python3 coreutils ccache
 
-      - name: 解析 SDK 下载地址（多源 fallback）
-        id: sdk
-        env:
-          REL: ${{ matrix.release }}
-          TGT: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          BASES=(
-            "https://downloads.openwrt.org/releases/${REL}/targets/${TGT}"
-            "https://ftp.halifax.rwth-aachen.de/openwrt/releases/${REL}/targets/${TGT}"
-            "https://mirrors.aliyun.com/openwrt/releases/${REL}/targets/${TGT}"
-          )
-          for BASE in "${BASES[@]}"; do
-            echo "::group::尝试 SDK 源 $BASE"
-            FILE=$(curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 "$BASE/" 2>/dev/null \
-              | grep -oE 'openwrt-sdk-[^"<>[:space:]]+Linux-x86_64\.tar\.(xz|zst|gz)' \
-              | sort -u | head -n1) || FILE=""
-            echo "::endgroup::"
-            if [ -n "$FILE" ]; then
-              echo "url=$BASE/$FILE" >> "$GITHUB_OUTPUT"
-              echo "sdk_file=$FILE" >> "$GITHUB_OUTPUT"
-              echo "SDK: $BASE/$FILE"
-              exit 0
-            fi
-            echo "::warning::$BASE 无 Linux-x86_64 SDK，尝试下一个源"
-          done
-          echo "::error::所有源均找不到 SDK"
-          exit 1
-
-      - name: 缓存 SDK（含 feeds 与 defconfig）
+      # SDK 压缩包缓存：key 只含 包管理器+版本+target，不含源码 hash
+      - name: 缓存 SDK 压缩包
         id: cache-sdk
         uses: actions/cache@v4
         with:
-          path: ${{ env.SDK }}
-          key: sdk-${{ matrix.release }}-${{ matrix.slug }}-${{ steps.sdk.outputs.sdk_file }}
-          restore-keys: |
-            sdk-${{ matrix.release }}-${{ matrix.slug }}-
+          path: ${{ runner.temp }}/sdk-cache
+          key: sdk-${{ matrix.manager }}-${{ matrix.version }}-${{ matrix.slug }}
 
-      - name: 下载解压 SDK 并生成配置
-        if: steps.cache-sdk.outputs.cache-hit != 'true'
+      - name: 下载 SDK 压缩包（多源 + SHA256 校验）
+        id: sdk
         env:
-          REL: ${{ matrix.release }}
-          TGT: ${{ matrix.target }}
+          VERSION: ${{ matrix.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          SDK_FILE=$(bash scripts/download-sdk.sh \
+            "$VERSION" "$TARGET" "$RUNNER_TEMP/sdk.tar" "$RUNNER_TEMP/sdk-cache" | tail -n1)
+          echo "sdk_file=$SDK_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: 解压 SDK
         run: |
           set -euo pipefail
           mkdir -p "$SDK"
-          FILE="${{ steps.sdk.outputs.sdk_file }}"
-          BASES=(
-            "https://downloads.openwrt.org/releases/${REL}/targets/${TGT}"
-            "https://ftp.halifax.rwth-aachen.de/openwrt/releases/${REL}/targets/${TGT}"
-            "https://mirrors.aliyun.com/openwrt/releases/${REL}/targets/${TGT}"
-          )
-          OK=0
-          for BASE in "${BASES[@]}"; do
-            echo "::group::下载 SDK $BASE/$FILE"
-            if curl -fL --retry 1 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 300 \
-                 -o "$RUNNER_TEMP/sdk.tar" "$BASE/$FILE"; then
-              OK=1
-              echo "::endgroup::"
-              break
-            fi
-            echo "::endgroup::"
-            echo "::warning::$BASE 下载失败，尝试下一个源"
-          done
-          if [ "$OK" -ne 1 ]; then
-            echo "::error::所有源均无法下载 SDK $FILE"
-            exit 1
-          fi
-          case "$FILE" in
+          case "${{ steps.sdk.outputs.sdk_file }}" in
             *.tar.zst) tar --zstd -xf "$RUNNER_TEMP/sdk.tar" -C "$SDK" --strip-components=1 ;;
             *)         tar -xf       "$RUNNER_TEMP/sdk.tar" -C "$SDK" --strip-components=1 ;;
           esac
-          cd "$SDK"
-          # 只更新 packages feed 并只安装 akd 依赖的三个包；比 update -a/install -a
-          # 少 clone 多个仓库，且保证 staging_dir 里有 libjson-c/libcurl 头文件。
-          if [ -x scripts/feeds ]; then
-            ./scripts/feeds update packages
-            ./scripts/feeds install libcurl libjson-c ca-bundle
-          fi
-          # SDK 的 prereq 在 ubuntu-latest 上误报 GNU install 缺失，FORCE 变量对该
-          # 检查无效；直接标记 prereq 目标已完成（宿主已装 build-essential/coreutils）。
-          mkdir -p "$SDK/staging_dir/host"
-          touch "$SDK/staging_dir/host/.prereq-build"
-          # 只编译自定义 package，不需要其他 feed 里的源
-          make FORCE=1 defconfig
 
-      - name: 装配 package/akd 与 package/luci-app-akd
-        run: |
-          set -euo pipefail
-          SRC="$GITHUB_WORKSPACE"
-          # 清掉缓存里可能残留的旧 package，保证每次交付都来自当前提交
-          rm -rf "$SDK/package/akd" "$SDK/package/luci-app-akd"
-          mkdir -p "$SDK/package/akd" "$SDK/package/luci-app-akd"
-          # 核心包：C 源码 + www + init.d / uci-defaults
-          cp    "$SRC/openwrt/akd/Makefile"          "$SDK/package/akd/Makefile"
-          cp -R "$SRC/openwrt/akd/files"             "$SDK/package/akd/files"
-          cp -R "$SRC/src/akd"                       "$SDK/package/akd/src"
-          # LuCI 包：只有菜单 / ACL / 视图，二进制由 akd 包提供
-          cp    "$SRC/openwrt/luci-app-akd/Makefile" "$SDK/package/luci-app-akd/Makefile"
-          cp -R "$SRC/luci/root"                     "$SDK/package/luci-app-akd/luci-root"
-          chmod +x "$SDK/package/akd/files/etc/init.d/akd" \
-                   "$SDK/package/akd/files/etc/uci-defaults/akd"
-          find "$SDK/package/akd" "$SDK/package/luci-app-akd" -maxdepth 2
+      # dl/ 缓存：只缓存下载源码包，避免每次重新拉取
+      - name: 缓存 dl/
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDK }}/dl
+          key: dl-${{ matrix.version }}-${{ matrix.slug }}
+          restore-keys: |
+            dl-${{ matrix.version }}-
 
-      - name: 编译
-        working-directory: ${{ env.SDK }}
-        run: make FORCE=1 package/akd/compile package/luci-app-akd/compile V=s -j"$(nproc)"
+      # ccache：工具链 + target 为前缀，源码变化生成新 key 但可复用旧缓存
+      - name: 缓存 ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ matrix.manager }}-${{ matrix.version }}-${{ matrix.slug }}-${{ hashFiles('src/akd/**') }}
+          restore-keys: |
+            ccache-${{ matrix.manager }}-${{ matrix.version }}-${{ matrix.slug }}-
+
+      - name: 装配并编译
+        env:
+          VERSION: ${{ matrix.version }}
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 512M
+        run: bash scripts/build-package.sh "$SDK" "$GITHUB_WORKSPACE"
 
       - name: 收集并校验产物
         run: |
@@ -171,12 +169,165 @@ jobs:
             exit 1
           fi
           file out/*
-          find out -maxdepth 1 -type f \( -name '*.ipk' -o -name '*.apk' \) -print0 \
-            | xargs -0 -r sha256sum > out/SHA256SUMS
+          : > out/SHA256SUMS
+          while IFS= read -r -d '' f; do
+            sha256sum "$f" >> out/SHA256SUMS
+          done < <(find out -maxdepth 1 -type f \( -name '*.ipk' -o -name '*.apk' \) -print0 | sort -z)
 
       - uses: actions/upload-artifact@v4
         with:
-          name: akd-openwrt-${{ matrix.release }}-${{ matrix.slug }}-${{ matrix.fmt }}
+          name: akd-${{ matrix.manager }}-${{ matrix.version }}-${{ matrix.slug }}
           path: out/
           if-no-files-found: error
           retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # 3) APK 组：25.12.x / apk-tools / .apk
+  # ---------------------------------------------------------------------------
+  build-apk:
+    name: APK ${{ needs.prepare.outputs.apk_version }} / ${{ matrix.target }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.prepare.outputs.apk) }}
+    env:
+      SDK: ${{ github.workspace }}/sdk
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装宿主依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential curl zstd xz-utils file binutils python3 coreutils ccache
+
+      - name: 缓存 SDK 压缩包
+        id: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sdk-cache
+          key: sdk-${{ matrix.manager }}-${{ matrix.version }}-${{ matrix.slug }}
+
+      - name: 下载 SDK 压缩包（多源 + SHA256 校验）
+        id: sdk
+        env:
+          VERSION: ${{ matrix.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          SDK_FILE=$(bash scripts/download-sdk.sh \
+            "$VERSION" "$TARGET" "$RUNNER_TEMP/sdk.tar" "$RUNNER_TEMP/sdk-cache" | tail -n1)
+          echo "sdk_file=$SDK_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: 解压 SDK
+        run: |
+          set -euo pipefail
+          mkdir -p "$SDK"
+          case "${{ steps.sdk.outputs.sdk_file }}" in
+            *.tar.zst) tar --zstd -xf "$RUNNER_TEMP/sdk.tar" -C "$SDK" --strip-components=1 ;;
+            *)         tar -xf       "$RUNNER_TEMP/sdk.tar" -C "$SDK" --strip-components=1 ;;
+          esac
+
+      - name: 缓存 dl/
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDK }}/dl
+          key: dl-${{ matrix.version }}-${{ matrix.slug }}
+          restore-keys: |
+            dl-${{ matrix.version }}-
+
+      - name: 缓存 ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ matrix.manager }}-${{ matrix.version }}-${{ matrix.slug }}-${{ hashFiles('src/akd/**') }}
+          restore-keys: |
+            ccache-${{ matrix.manager }}-${{ matrix.version }}-${{ matrix.slug }}-
+
+      - name: 装配并编译
+        env:
+          VERSION: ${{ matrix.version }}
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 512M
+        run: bash scripts/build-package.sh "$SDK" "$GITHUB_WORKSPACE"
+
+      - name: 收集并校验产物
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          find "$SDK/bin/packages" -type f \
+            \( -name 'akd_*.ipk' -o -name 'akd-*.apk' \
+               -o -name 'luci-app-akd*.ipk' -o -name 'luci-app-akd*.apk' \) \
+            -exec cp -v {} out/ \;
+          if [ -z "$(ls -A out 2>/dev/null)" ]; then
+            echo "::error::没有生成 ipk/apk，检查上方 make 日志"
+            exit 1
+          fi
+          file out/*
+          : > out/SHA256SUMS
+          while IFS= read -r -d '' f; do
+            sha256sum "$f" >> out/SHA256SUMS
+          done < <(find out -maxdepth 1 -type f \( -name '*.ipk' -o -name '*.apk' \) -print0 | sort -z)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: akd-${{ matrix.manager }}-${{ matrix.version }}-${{ matrix.slug }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # 4) 统一 Release：所有构建成功后汇总 Artifact + SHA256 + 发布
+  # ---------------------------------------------------------------------------
+  release:
+    name: 统一 Release
+    needs: [build-ipk, build-apk]
+    if: needs.build-ipk.result == 'success' && needs.build-apk.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载全部构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: 汇总产物并生成总校验和
+        run: bash scripts/collect-artifacts.sh artifacts release
+
+      - name: 发布 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+            PRERELEASE=""
+            TITLE="$TAG"
+          else
+            TAG="snapshot-${{ github.run_number }}"
+            PRERELEASE="--prerelease"
+            TITLE="snapshot-${{ github.run_number }} (${{ github.sha }})"
+          fi
+
+          mapfile -t FILES < <(find release -type f | sort)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "::error::release 目录为空"
+            exit 1
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+            echo "已更新 Release $TAG"
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --title "$TITLE" --generate-notes \
+              --target "${{ github.sha }}" $PRERELEASE
+            echo "已创建 Release $TAG"
+          fi
