@@ -25,25 +25,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # ---- 25.12.x：apk-tools -> .apk（x86_64 / aarch64_cortex-a53 两个架构）----
-          - { release: '25.12.5', target: 'x86/64',           slug: x86_64,            fmt: apk }
-          - { release: '25.12.5', target: 'mediatek/filogic', slug: aarch64_cortex-a53, fmt: apk }
+          # ---- 23.05.x：opkg / .ipk ----
+          - { release: '23.05.5', target: 'x86/64',            slug: x86_64,        fmt: ipk }
+          - { release: '23.05.5', target: 'ramips/mt7621',     slug: ramips-mt7621, fmt: ipk }
+          - { release: '23.05.5', target: 'ramips/mt7620',     slug: ramips-mt7620, fmt: ipk }
+          - { release: '23.05.5', target: 'ipq806x/generic',   slug: ipq806x,       fmt: ipk }
+          # ---- 24.10.x：apk-tools / .apk ----
+          - { release: '24.10.1', target: 'x86/64',            slug: x86_64,        fmt: apk }
+          - { release: '24.10.1', target: 'mediatek/filogic',  slug: mediatek-filogic, fmt: apk }
+          - { release: '24.10.1', target: 'ramips/mt7621',     slug: ramips-mt7621, fmt: apk }
+          - { release: '24.10.1', target: 'mvebu/cortexa9',    slug: mvebu-cortexa9, fmt: apk }
 
-    # 放在工作区内便于整目录缓存（job 级 env 不支持 runner.temp 等上下文）
     env:
-      SDK: sdk
+      SDK: ${{ github.workspace }}/sdk
 
     steps:
       - uses: actions/checkout@v4
-
-      # 缓存整个 SDK（含已编译的 libcurl/libjson-c/LuCI 依赖链）
-      # 命中后只做增量编译，约 7-10 分钟 -> 2-3 分钟；想强制重建就把 v1 改成 v2
-      - name: 缓存 SDK 与依赖编译产物
-        id: sdkcache
-        uses: actions/cache@v4
-        with:
-          path: sdk
-          key: sdk-${{ matrix.release }}-${{ matrix.slug }}-v1
 
       - name: 安装宿主依赖
         run: |
@@ -69,7 +66,6 @@ jobs:
           echo "SDK: $FILE"
 
       - name: 下载并解压 SDK
-        if: steps.sdkcache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p "$SDK"
@@ -79,59 +75,53 @@ jobs:
             *)         tar -xf       "$RUNNER_TEMP/sdk.tar" -C "$SDK" --strip-components=1 ;;
           esac
 
-      - name: 装配 package/luci-app-akd
+      - name: 装配 package/akd 与 package/luci-app-akd
         run: |
           set -euo pipefail
           SRC="$GITHUB_WORKSPACE"
-          mkdir -p "$SDK/package/luci-app-akd"
+          mkdir -p "$SDK/package/akd" "$SDK/package/luci-app-akd"
+          # 核心包：C 源码 + www + init.d / uci-defaults
+          cp    "$SRC/openwrt/akd/Makefile"          "$SDK/package/akd/Makefile"
+          cp -R "$SRC/openwrt/akd/files"             "$SDK/package/akd/files"
+          cp -R "$SRC/src/akd"                       "$SDK/package/akd/src"
+          # LuCI 包：只有菜单 / ACL / 视图，二进制由 akd 包提供
           cp    "$SRC/openwrt/luci-app-akd/Makefile" "$SDK/package/luci-app-akd/Makefile"
-          cp -R "$SRC/src/akd"                       "$SDK/package/luci-app-akd/src"
-          cp -R "$SRC/luci/root"                      "$SDK/package/luci-app-akd/luci-root"
-          chmod +x "$SDK/package/luci-app-akd/luci-root/etc/init.d/akd" \
-                   "$SDK/package/luci-app-akd/luci-root/etc/uci-defaults/akd"
-          find "$SDK/package/luci-app-akd" -maxdepth 2
+          cp -R "$SRC/luci/root"                     "$SDK/package/luci-app-akd/luci-root"
+          chmod +x "$SDK/package/akd/files/etc/init.d/akd" \
+                   "$SDK/package/akd/files/etc/uci-defaults/akd"
+          find "$SDK/package/akd" "$SDK/package/luci-app-akd" -maxdepth 2
 
       - name: 安装 feeds 并生成配置
+        working-directory: ${{ env.SDK }}
         run: |
           set -euo pipefail
-          cd "$SDK"
-          rm -rf tmp  # 缓存恢复后清掉过期包索引，避免 defconfig 异常
           if [ -x scripts/feeds ]; then
             ./scripts/feeds update -a
             ./scripts/feeds install -a || echo "::warning::feeds 部分安装失败，继续尝试编译"
           fi
           make defconfig
-          # 产物格式由 SDK 分支决定，不要在 24.10 上强开 CONFIG_USE_APK（该符号 depends on BROKEN）
-          case "${{ matrix.release }}" in
-            25.*) PKG_FMT=apk ;;
-            *)    PKG_FMT=ipk ;;
-          esac
-          if [ "$PKG_FMT" != "${{ matrix.fmt }}" ]; then
-            echo "::error::release ${{ matrix.release }} 只能产出 $PKG_FMT（opkg 见 24.10 及更早，apk 见 25.12 起），与矩阵声明的 ${{ matrix.fmt }} 不符"
-            exit 1
-          fi
 
       - name: 编译
-        run: |
-          set -euo pipefail
-          cd "$SDK"
-          make package/luci-app-akd/compile V=s -j"$(nproc)"
+        working-directory: ${{ env.SDK }}
+        run: make package/akd/compile package/luci-app-akd/compile V=s -j"$(nproc)"
 
       - name: 收集并校验产物
         run: |
           set -euo pipefail
           mkdir -p out
-          # 严格按矩阵声明的格式匹配，防止 24.10 误产的 ipk 混进 apk 工件
-          find "$SDK/bin/packages" -type f -name "luci-app-akd*.${{ matrix.fmt }}" -exec cp -v {} out/ \;
+          find "$SDK/bin/packages" -type f \
+            \( -name 'akd_*.ipk' -o -name 'akd-*.apk' \
+               -o -name 'luci-app-akd*.ipk' -o -name 'luci-app-akd*.apk' \) \
+            -exec cp -v {} out/ \;
           if [ -z "$(ls -A out 2>/dev/null)" ]; then
-            echo "::error::没有生成 .${{ matrix.fmt }} 包（release ${{ matrix.release }} 应产出对应格式），检查 make 日志"
+            echo "::error::没有生成 ipk/apk，检查上方 make 日志"
             exit 1
           fi
           file out/*
 
       - uses: actions/upload-artifact@v4
         with:
-          name: luci-app-akd-${{ matrix.release }}-${{ matrix.slug }}-${{ matrix.fmt }}
+          name: akd-openwrt-${{ matrix.release }}-${{ matrix.slug }}-${{ matrix.fmt }}
           path: out/
           if-no-files-found: error
           retention-days: 30

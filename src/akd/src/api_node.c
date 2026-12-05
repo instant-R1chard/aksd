@@ -4,6 +4,71 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+/* 节点列表缓存：上游 server_to_node 实测 1~4 秒（路由器上还要多一次 TLS 握手），
+   而节点上下线是分钟级的事。所以命中就直接回，过期才回源；回源失败时把旧文件
+   吐出来——一个 10 分钟前的节点列表，也远好过"节点列表加载失败"。
+   落在 cache_dir（默认 /tmp/akd，tmpfs），不写 flash。 */
+#define NODE_CACHE_TTL 600
+
+static void node_cache_path(akd_ctx_t *ctx, int gid, int aid, int exip,
+                            char *out, size_t out_size)
+{
+    char dir[AKD_STR];
+    snprintf(dir, sizeof(dir), "%s/nodes", ctx->cfg.cache_dir);
+    mkdir(ctx->cfg.cache_dir, 0755);
+    mkdir(dir, 0755);
+    snprintf(out, out_size, "%s/%d_%d_%d.json", dir, gid, aid, exip ? 1 : 0);
+}
+
+static json_object *node_cache_load(akd_ctx_t *ctx, int gid, int aid, int exip,
+                                   int allow_stale)
+{
+    char path[AKD_STR * 2];
+    node_cache_path(ctx, gid, aid, exip, path, sizeof(path));
+
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        return NULL;
+    }
+    if (!allow_stale && time(NULL) - st.st_mtime > NODE_CACHE_TTL) {
+        return NULL;
+    }
+    size_t len = 0;
+    char *text = akd_read_file(path, &len);
+    if (!text) {
+        return NULL;
+    }
+    json_object *j = akd_json_parse(text);
+    free(text);
+    return j;
+}
+
+static void node_cache_save(akd_ctx_t *ctx, int gid, int aid, int exip, json_object *nodes)
+{
+    if (!nodes) {
+        return;
+    }
+    char path[AKD_STR * 2];
+    node_cache_path(ctx, gid, aid, exip, path, sizeof(path));
+
+    const char *text = json_object_to_json_string(nodes);
+    if (!text) {
+        return;
+    }
+    char tmp[AKD_STR * 2 + 8];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *fp = fopen(tmp, "w");
+    if (!fp) {
+        return;
+    }
+    fputs(text, fp);
+    fclose(fp);
+    rename(tmp, path); /* 原子替换，半截文件不会被读到 */
+}
 
 static void copy_msg(char *dst, size_t dst_size, const char *src)
 {
@@ -28,8 +93,11 @@ static json_object *build_node_request(akd_ctx_t *ctx, int game_id, int area_id,
     json_object_object_add(req, "guid", json_object_new_string(ctx->guid));
     json_object_object_add(req, "nertbar_id", json_object_new_string(ctx->cfg.net_bar_id));
     json_object_object_add(req, "net_bar_id", json_object_new_string(ctx->cfg.net_bar_id));
-    if (ctx->acct.uid[0]) {
-        json_object_object_add(req, "user_id", json_object_new_string(ctx->acct.uid));
+    /* 节点列表是读接口（不占全局写锁），uid 走快照读，避免和登录线程撞上 */
+    akd_account_t acct;
+    akd_acct_snapshot(ctx, &acct);
+    if (acct.uid[0]) {
+        json_object_object_add(req, "user_id", json_object_new_string(acct.uid));
     }
     return req;
 }
@@ -63,6 +131,14 @@ int akd_node_list(akd_ctx_t *ctx, int game_id, int area_id, int exip,
     }
     *out = NULL;
 
+    /* 1) 新鲜缓存：直接回，0 次网络往返 */
+    json_object *cached = node_cache_load(ctx, game_id, area_id, exip, 0);
+    if (cached) {
+        *out = cached;
+        copy_msg(msg, msg_size, "ok (cache)");
+        return 0;
+    }
+
     char err[AKD_STR] = {0};
     json_object *root = NULL;
     json_object *req = build_node_request(ctx, game_id, area_id, exip);
@@ -77,6 +153,15 @@ int akd_node_list(akd_ctx_t *ctx, int game_id, int area_id, int exip,
     }
 
     if (rc != 0) {
+        /* 2) 上游失败：回吐过期缓存，别把详情页弄成空列表 */
+        json_object *stale = node_cache_load(ctx, game_id, area_id, exip, 1);
+        if (stale) {
+            akd_log(ctx, "node list fallback to cache (game %d area %d exip %d)",
+                    game_id, area_id, exip);
+            *out = stale;
+            copy_msg(msg, msg_size, "ok (stale cache)");
+            return 0;
+        }
         copy_msg(msg, msg_size, err[0] ? err : "节点列表获取失败");
         return -1;
     }
@@ -87,6 +172,8 @@ int akd_node_list(akd_ctx_t *ctx, int game_id, int area_id, int exip,
         copy_msg(msg, msg_size, "节点列表响应结构未知（无数组字段）");
         return -1;
     }
+    /* 3) 回源成功：落盘给下次用（引用计数留在调用方，这里只写不改所有权） */
+    node_cache_save(ctx, game_id, area_id, exip, nodes);
     *out = nodes;
     copy_msg(msg, msg_size, "ok");
     return 0;

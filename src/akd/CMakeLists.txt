@@ -50,6 +50,11 @@ set(AKD_SOURCES
     src/api_node.c
     src/accel.c
     src/socks5.c
+    src/udp.c
+    src/gamepic.c
+    src/dns.c
+    src/split.c
+    src/latency.c
     src/rpc.c
 )
 

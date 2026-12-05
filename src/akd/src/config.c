@@ -47,10 +47,24 @@ void akd_config_defaults(akd_ctx_t *ctx)
 
     SET(data_dir, "/etc/akd");
     SET(web_dir, "/usr/share/akd/www");
+    /* 缓存默认落在 tmpfs：路由器 /etc 在 overlay（flash），
+     * 几十 MB 的封面图写进 flash 既慢又磨损。 */
+    SET(cache_dir, "/tmp/akd");
+    ctx->cfg.pic_cache_mb = 8;
     ctx->cfg.listen_port = 8080;
     ctx->cfg.socks_port = 1080;
     ctx->cfg.enable_socks = true;
     ctx->cfg.debug = false;
+
+    /* 分流与 DNS：OpenWrt 原生能力，默认开启 */
+    ctx->cfg.enable_split = true;
+    ctx->cfg.enable_dns = true;
+    SET(lan_iface, "br-lan");
+    SET(dns_set_name, "akd_targets");
+    ctx->cfg.dns_port = 5312;
+    /* 判区对齐域名：实测 Steam 系游戏域名由节点 DNS 解析到同出口地区 CDN，
+     * 是"加速了还是国区"的根因。可用配置/API 覆盖。 */
+    SET(dns_domains, "steamcontent.com,steamstatic.com,steamserver.net,steamcommunity.com");
 
     SET(client_type, "1");
     SET(client_version, "2.0.3");
@@ -65,13 +79,17 @@ void akd_config_defaults(akd_ctx_t *ctx)
     SET(url_login_send, "https://api-login.akspeedy.com/api/v1/yb_login/gw/login_send");
     SET(url_login_phone, "https://api-login.akspeedy.com/api/v1/yb_login/gw/login_phone");
     SET(url_pc_login, "https://api-login.akspeedy.com/api/v1/yb_login/pc/login");
-    SET(url_qr_ticket, "https://api-login.akspeedy.com/api/v1/yb_login/oa/ticket");
+    SET(url_qr_ticket, "https://api-login.akspeedy.com/api/v1/yb_login/oa/mini_ticket");
     SET(url_qr_poll, "https://api-login.akspeedy.com/api/v1/yb_login/oa/ticket_user");
     /* 账户类接口挂在 api-admin-js 基址（AKKernel 单例 +0x64），非 api-login */
     SET(url_account_flush, "https://api-admin-js.akspeedy.com/api/v1/user/client/flush");
     SET(url_account_heartbeat, "https://api-admin-js.akspeedy.com/api/v1/user/client/heartbeat");
     SET(url_account_vip_time, "https://api-admin-js.akspeedy.com/api/v1/user/client/vip_time");
     SET(url_game_list, "https://new-g-yb.akspeedy.com/api/v1/game/client/list");
+    /* "我的游戏"：官方首屏"最近加速/添加过"的游戏。挂 user-oper，不是 api-admin-js。
+     * list 全量只有 465 条（参数怎么传都一样），猛兽派对-Steam(305)、橡胶强盗(2291)
+     * 这类游戏只在这个接口里，不合并就会出现"我加速过的游戏库里没有"。 */
+    SET(url_game_my, "https://user-oper.akspeedy.com/api/v1/user/client/game/my");
     SET(url_game_default, "https://new-g-yb.akspeedy.com/api/v1/game/yb_default_list");
     SET(url_game_config, "https://api-common-client.akspeedy.com/api/v1/game/config");
     SET(url_game_detail, "https://new-g-yb.akspeedy.com/api/v1/game/client/detail");
@@ -108,10 +126,18 @@ int akd_config_load(akd_ctx_t *ctx, const char *path)
 
     set_if(root, "data_dir", ctx->cfg.data_dir, sizeof(ctx->cfg.data_dir));
     set_if(root, "web_dir", ctx->cfg.web_dir, sizeof(ctx->cfg.web_dir));
+    set_if(root, "cache_dir", ctx->cfg.cache_dir, sizeof(ctx->cfg.cache_dir));
+    set_int_if(root, "pic_cache_mb", &ctx->cfg.pic_cache_mb);
     set_int_if(root, "listen_port", &ctx->cfg.listen_port);
     set_int_if(root, "socks_port", &ctx->cfg.socks_port);
     set_bool_if(root, "enable_socks", &ctx->cfg.enable_socks);
     set_bool_if(root, "debug", &ctx->cfg.debug);
+    set_bool_if(root, "enable_split", &ctx->cfg.enable_split);
+    set_bool_if(root, "enable_dns", &ctx->cfg.enable_dns);
+    set_if(root, "lan_iface", ctx->cfg.lan_iface, sizeof(ctx->cfg.lan_iface));
+    set_if(root, "dns_set_name", ctx->cfg.dns_set_name, sizeof(ctx->cfg.dns_set_name));
+    set_int_if(root, "dns_port", &ctx->cfg.dns_port);
+    set_if(root, "dns_domains", ctx->cfg.dns_domains, sizeof(ctx->cfg.dns_domains));
 
     set_if(root, "client_type", ctx->cfg.client_type, sizeof(ctx->cfg.client_type));
     set_if(root, "client_version", ctx->cfg.client_version, sizeof(ctx->cfg.client_version));
@@ -135,6 +161,7 @@ int akd_config_load(akd_ctx_t *ctx, const char *path)
     set_url_if(root, urls, "account_heartbeat", "url_account_heartbeat", ctx->cfg.url_account_heartbeat, sizeof(ctx->cfg.url_account_heartbeat));
     set_url_if(root, urls, "account_vip_time", "url_account_vip_time", ctx->cfg.url_account_vip_time, sizeof(ctx->cfg.url_account_vip_time));
     set_url_if(root, urls, "game_list", "url_game_list", ctx->cfg.url_game_list, sizeof(ctx->cfg.url_game_list));
+    set_url_if(root, urls, "game_my", "url_game_my", ctx->cfg.url_game_my, sizeof(ctx->cfg.url_game_my));
     set_url_if(root, urls, "game_default", "url_game_default", ctx->cfg.url_game_default, sizeof(ctx->cfg.url_game_default));
     set_url_if(root, urls, "game_config", "url_game_config", ctx->cfg.url_game_config, sizeof(ctx->cfg.url_game_config));
     set_url_if(root, urls, "game_detail", "url_game_detail", ctx->cfg.url_game_detail, sizeof(ctx->cfg.url_game_detail));
@@ -155,10 +182,18 @@ int akd_config_save(akd_ctx_t *ctx, const char *path)
 
     json_object_object_add(root, "data_dir", json_object_new_string(ctx->cfg.data_dir));
     json_object_object_add(root, "web_dir", json_object_new_string(ctx->cfg.web_dir));
+    json_object_object_add(root, "cache_dir", json_object_new_string(ctx->cfg.cache_dir));
+    json_object_object_add(root, "pic_cache_mb", json_object_new_int(ctx->cfg.pic_cache_mb));
     json_object_object_add(root, "listen_port", json_object_new_int(ctx->cfg.listen_port));
     json_object_object_add(root, "socks_port", json_object_new_int(ctx->cfg.socks_port));
     json_object_object_add(root, "enable_socks", json_object_new_boolean(ctx->cfg.enable_socks));
     json_object_object_add(root, "debug", json_object_new_boolean(ctx->cfg.debug));
+    json_object_object_add(root, "enable_split", json_object_new_boolean(ctx->cfg.enable_split));
+    json_object_object_add(root, "enable_dns", json_object_new_boolean(ctx->cfg.enable_dns));
+    json_object_object_add(root, "lan_iface", json_object_new_string(ctx->cfg.lan_iface));
+    json_object_object_add(root, "dns_set_name", json_object_new_string(ctx->cfg.dns_set_name));
+    json_object_object_add(root, "dns_port", json_object_new_int(ctx->cfg.dns_port));
+    json_object_object_add(root, "dns_domains", json_object_new_string(ctx->cfg.dns_domains));
 
     json_object_object_add(root, "client_type", json_object_new_string(ctx->cfg.client_type));
     json_object_object_add(root, "client_version", json_object_new_string(ctx->cfg.client_version));
@@ -179,6 +214,7 @@ int akd_config_save(akd_ctx_t *ctx, const char *path)
     json_object_object_add(root, "url_account_heartbeat", json_object_new_string(ctx->cfg.url_account_heartbeat));
     json_object_object_add(root, "url_account_vip_time", json_object_new_string(ctx->cfg.url_account_vip_time));
     json_object_object_add(root, "url_game_list", json_object_new_string(ctx->cfg.url_game_list));
+    json_object_object_add(root, "url_game_my", json_object_new_string(ctx->cfg.url_game_my));
     json_object_object_add(root, "url_game_default", json_object_new_string(ctx->cfg.url_game_default));
     json_object_object_add(root, "url_game_config", json_object_new_string(ctx->cfg.url_game_config));
     json_object_object_add(root, "url_game_detail", json_object_new_string(ctx->cfg.url_game_detail));
@@ -204,6 +240,12 @@ void akd_config_apply_env(akd_ctx_t *ctx)
     if ((env = getenv("AKD_WEB_DIR")) && *env) {
         SET(web_dir, env);
     }
+    if ((env = getenv("AKD_CACHE_DIR")) && *env) {
+        SET(cache_dir, env);
+    }
+    if ((env = getenv("AKD_PIC_CACHE_MB")) && *env) {
+        ctx->cfg.pic_cache_mb = atoi(env);
+    }
     if ((env = getenv("AKD_PORT")) && *env) {
         ctx->cfg.listen_port = atoi(env);
     }
@@ -213,6 +255,23 @@ void akd_config_apply_env(akd_ctx_t *ctx)
     if ((env = getenv("AKD_ENABLE_SOCKS")) && *env) {
         ctx->cfg.enable_socks = (strcmp(env, "0") != 0 &&
                                  strcmp(env, "false") != 0);
+    }
+    if ((env = getenv("AKD_ENABLE_SPLIT")) && *env) {
+        ctx->cfg.enable_split = (strcmp(env, "0") != 0 &&
+                                 strcmp(env, "false") != 0);
+    }
+    if ((env = getenv("AKD_ENABLE_DNS")) && *env) {
+        ctx->cfg.enable_dns = (strcmp(env, "0") != 0 &&
+                               strcmp(env, "false") != 0);
+    }
+    if ((env = getenv("AKD_LAN_IFACE")) && *env) {
+        SET(lan_iface, env);
+    }
+    if ((env = getenv("AKD_DNS_PORT")) && *env) {
+        ctx->cfg.dns_port = atoi(env);
+    }
+    if ((env = getenv("AKD_DNS_DOMAINS")) && *env) {
+        SET(dns_domains, env);
     }
     if ((env = getenv("AKD_DEBUG")) && *env) {
         ctx->cfg.debug = (strcmp(env, "0") != 0);

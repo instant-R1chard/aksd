@@ -29,7 +29,8 @@ static void usage(const char *prog)
             "  -h          显示帮助\n"
             "\n"
             "环境变量：AKD_DATA_DIR、AKD_WEB_DIR、AKD_CONFIG、AKD_PORT、AKD_SOCKS_PORT、\n"
-            "          AKD_ENABLE_SOCKS、AKD_DEBUG\n",
+            "          AKD_ENABLE_SOCKS、AKD_ENABLE_SPLIT、AKD_ENABLE_DNS、AKD_LAN_IFACE、\n"
+            "          AKD_DNS_PORT、AKD_DNS_DOMAINS、AKD_DEBUG\n",
             prog);
 }
 
@@ -60,6 +61,10 @@ int main(int argc, char *argv[])
     g_ctx.socks_fd = -1;
     g_ctx.http_fd = -1;
     pthread_mutex_init(&g_ctx.lock, NULL);
+    pthread_mutex_init(&g_ctx.acct_lock, NULL);
+    pthread_mutex_init(&g_ctx.cache_lock, NULL);
+    pthread_mutex_init(&g_ctx.curl_lock, NULL);
+    pthread_mutex_init(&g_ctx.udp_relay_mu, NULL);
 
     akd_config_defaults(&g_ctx);
     /* 首次应用环境变量仅用于确定数据目录/配置文件位置 */
@@ -100,6 +105,8 @@ int main(int argc, char *argv[])
         fprintf(stderr, "[akd] curl_global_init 失败\n");
         return 1;
     }
+
+    akd_gamepic_init(&g_ctx);
 
     if (akd_socks_start(&g_ctx) != 0) {
         fprintf(stderr, "[akd] SOCKS5 监听失败（端口 %d）\n", g_ctx.cfg.socks_port);
@@ -149,11 +156,20 @@ int main(int argc, char *argv[])
     }
     akd_http_stop(&g_ctx);
     akd_socks_stop(&g_ctx);
+    /* UDP 私有帧数据面：在 SOCKS5 之后关闭（在途 ASSOCIATE 关联依赖它） */
+    akd_udp_relay_close(&g_ctx);
 
+    if (g_ctx.curl_h) {
+        curl_easy_cleanup((CURL *)g_ctx.curl_h);
+        g_ctx.curl_h = NULL;
+    }
     curl_global_cleanup();
     free(g_ctx.game_cache);
+    free(g_ctx.my_cache);
     free(g_ctx.default_cache);
     free(g_ctx.config_cache);
+    pthread_mutex_destroy(&g_ctx.curl_lock);
+    pthread_mutex_destroy(&g_ctx.udp_relay_mu);
     pthread_mutex_destroy(&g_ctx.lock);
 
     fprintf(stderr, "[akd] 已退出\n");

@@ -1,0 +1,20 @@
+#!/bin/sh
+# AK 加速器 UCI 默认值
+uci -q get akd.main >/dev/null || {
+    uci batch << 'UCIEOF'
+    set akd.main='akd'
+    set akd.main.listen_port='8080'
+    set akd.main.socks_port='1080'
+    set akd.main.enable_socks='1'
+    set akd.main.debug='0'
+    set akd.main.cache_dir='/tmp/akd'
+    set akd.main.pic_cache_mb='8'
+    set akd.main.enable_split='1'
+    set akd.main.enable_dns='1'
+    set akd.main.lan_iface='br-lan'
+    set akd.main.dns_port='5312'
+    set akd.main.dns_domains='steamcontent.com,steamstatic.com,steamserver.net,steamcommunity.com'
+    commit akd
+    UCIEOF
+}
+exit 0

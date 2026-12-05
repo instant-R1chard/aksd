@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# akd —— AK 加速器核心守护进程（二进制 + 内置 Web 控制台 + procd 服务）
+#
+# 核心包与 LuCI 插件分包：本包不包含任何 LuCI 视图/菜单/ACL，
+# 只负责 /usr/sbin/akd、/usr/share/akd/www、/etc/init.d/akd、UCI 默认值。
+#
+# 该目录不能直接放入 SDK 使用：build_openwrt.sh 会先把它装配成
+#   akd/
+#     Makefile
+#     src/     <- 仓库 src/akd（C 源码 + www）
+#     files/   <- 仓库 openwrt/akd/files（init.d / uci-defaults）
+# 再复制到 <sdk>/package/akd 编译。
+
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=akd
+PKG_VERSION:=3.0.0
+PKG_RELEASE:=1
+PKG_LICENSE:=GPL-2.0-only
+PKG_MAINTAINER:=AK Team
+
+PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
+# 编译前自动构建 libcurl / libjson-c，保证 staging_dir 里有头文件和静态库
+PKG_BUILD_DEPENDS:=libcurl libjson-c
+
+include $(INCLUDE_DIR)/package.mk
+
+define Package/akd
+  SECTION:=net
+  CATEGORY:=Network
+  TITLE:=AK accelerator core daemon (akd)
+  DEPENDS:=+libcurl +libjson-c +ca-bundle
+endef
+
+define Package/akd/description
+  Reverse-engineered AK accelerator core daemon.
+  Provides the JSON API, the built-in web console, local SOCKS5 and
+  the procd service; the LuCI console is shipped by luci-app-akd.
+endef
+
+define Build/Prepare
+	$(INSTALL_DIR) $(PKG_BUILD_DIR)
+	$(CP) ./src/. $(PKG_BUILD_DIR)/
+endef
+
+# 直接用 SDK 的交叉编译器，避免依赖 SDK 是否自带 cmake
+# -Os 对路由器更合适（体积换少量速度，热点在 I/O 上）；
+# -ffunction-sections/-fdata-sections + --gc-sections 去掉未引用的函数与常量。
+define Build/Compile
+	$(TARGET_CC) $(TARGET_CPPFLAGS) $(TARGET_CFLAGS) \
+		-Os -ffunction-sections -fdata-sections \
+		-fno-unwind-tables -fno-asynchronous-unwind-tables \
+		-std=gnu99 -D_GNU_SOURCE \
+		-I$(PKG_BUILD_DIR)/include \
+		-o $(PKG_BUILD_DIR)/akd \
+		$(PKG_BUILD_DIR)/src/*.c \
+		$(TARGET_LDFLAGS) -Wl,--gc-sections -Wl,--as-needed \
+		-lcurl -ljson-c -lpthread -s
+	# 构建期预压缩文本资源：运行时直接发 .gz，压缩成本不落在路由器 CPU 上
+	(cd $(PKG_BUILD_DIR)/www && for f in index.html style.css app.js; do [ -f $$f ] && gzip -9 -c $$f > $$f.gz; done; true)
+endef
+
+define Package/akd/install
+	$(INSTALL_DIR) $(1)/usr/sbin
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/akd $(1)/usr/sbin/akd
+
+	$(INSTALL_DIR) $(1)/usr/share/akd/www
+	$(CP) $(PKG_BUILD_DIR)/www/. $(1)/usr/share/akd/www/
+
+	# chnroute.txt：DNS 大陆直连判定数据（dns.c 从 /usr/share/akd/chnroute.txt 读取）
+	$(INSTALL_DIR) $(1)/usr/share/akd
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/chnroute.txt $(1)/usr/share/akd/chnroute.txt
+
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) ./files/etc/init.d/akd $(1)/etc/init.d/akd
+
+	$(INSTALL_DIR) $(1)/etc/uci-defaults
+	$(INSTALL_BIN) ./files/etc/uci-defaults/akd $(1)/etc/uci-defaults/akd
+endef
+
+$(eval $(call BuildPackage,akd))

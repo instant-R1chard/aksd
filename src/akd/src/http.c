@@ -12,10 +12,15 @@ typedef struct {
     size_t cap;
 } curl_buf_t;
 
+#define FETCH_MAX_BYTES (4 * 1024 * 1024)
+
 static size_t write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
 {
     curl_buf_t *b = (curl_buf_t *)userdata;
     size_t n = size * nmemb;
+    if (b->len + n > FETCH_MAX_BYTES) {
+        return 0; /* 超出上限，让 curl 以 CURLE_WRITE_ERROR 结束 */
+    }
     if (b->len + n + 1 > b->cap) {
         size_t cap = b->cap ? b->cap : 1024;
         while (cap < b->len + n + 1) {
@@ -32,6 +37,37 @@ static size_t write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
     b->len += n;
     b->data[b->len] = '\0';
     return n;
+}
+
+/*
+ * 每个 HTTP 处理线程一个 easy handle。
+ *
+ * rpc.c 的连接模型是「一条连接一个线程 + keep-alive 循环复用」，所以 handle 能在
+ * 整个连接生命周期里复用，连接池 / DNS 缓存 / TLS session 都留得住（ARM 上一次
+ * TLS 握手 150~400ms，这块最值钱）。
+ *
+ * 之前是全进程共用一个 ctx->curl_h，外面套 curl_lock——等于把上游访问整体串行化：
+ * 游戏库冷启动 1s 的请求会把并发的节点列表、区服、封面图全排在后面。现在各线程
+ * 各用各的 handle，libcurl 本来就允许不同 handle 并发 perform。
+ */
+static __thread CURL *tl_api_curl;
+
+static CURL *curl_acquire(void)
+{
+    if (tl_api_curl) {
+        curl_easy_reset((CURL *)tl_api_curl);
+        return tl_api_curl;
+    }
+    tl_api_curl = curl_easy_init();
+    return tl_api_curl;
+}
+
+void akd_http_cleanup_thread(void)
+{
+    if (tl_api_curl) {
+        curl_easy_cleanup(tl_api_curl);
+        tl_api_curl = NULL;
+    }
 }
 
 void akd_http_resp_free(akd_http_resp_t *resp)
@@ -51,13 +87,18 @@ static struct curl_slist *build_headers(akd_ctx_t *ctx)
     char line[512];
     char bits[32];
 
+    /* 身份字段整块取快照：登录/刷新可能正在改 token，
+     * 直接读 ctx->acct 有可能拼出半个 token 发出去。 */
+    akd_account_t acct;
+    akd_acct_snapshot(ctx, &acct);
+
     list = curl_slist_append(list, "Content-Type: application/json; charset=utf-8");
     list = curl_slist_append(list, "Accept: application/json");
 
     snprintf(line, sizeof(line), "User-Agent: AKJiaSu/%s", ctx->cfg.client_version);
     list = curl_slist_append(list, line);
 
-    snprintf(line, sizeof(line), "token: %s", ctx->acct.logged_in ? ctx->acct.token : "");
+    snprintf(line, sizeof(line), "token: %s", acct.logged_in ? acct.token : "");
     list = curl_slist_append(list, line);
 
     snprintf(line, sizeof(line), "guid: %s", ctx->guid);
@@ -103,7 +144,7 @@ int akd_http_request(akd_ctx_t *ctx, const char *method, const char *url,
         return -1;
     }
 
-    CURL *curl = curl_easy_init();
+    CURL *curl = curl_acquire();
     if (!curl) {
         return -1;
     }
@@ -122,6 +163,9 @@ int akd_http_request(akd_ctx_t *ctx, const char *method, const char *url,
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    /* 列表响应 61.6KB → 约 10KB；带 ACCEPT_ENCODING 时 libcurl 自动解压 */
+    curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "gzip");
+    curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
 
     if (strcmp(method, "POST") == 0) {
         const char *payload = body ? body : "{}";
@@ -138,7 +182,6 @@ int akd_http_request(akd_ctx_t *ctx, const char *method, const char *url,
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
 
     curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
 
     if (rc != CURLE_OK) {
         akd_log(ctx, "HTTP error: %s", curl_easy_strerror(rc));
@@ -151,6 +194,79 @@ int akd_http_request(akd_ctx_t *ctx, const char *method, const char *url,
     resp->body = buf.data ? buf.data : strdup("");
     resp->len = buf.len;
     return 0;
+}
+
+/* 不带任何身份头的裸下载，用于封面图这类公共 CDN 资源。
+ * raw 版本允许调用方传入自己的 handle（例如每个 UI 线程一个），
+ * 这样多张封面可以并行下载，而不必排队等同一把锁。 */
+int akd_http_fetch_raw(void *curl_handle, const char *url, const char *ua,
+                       char **out, size_t *out_len, long *status)
+{
+    if (out) {
+        *out = NULL;
+    }
+    if (out_len) {
+        *out_len = 0;
+    }
+    if (status) {
+        *status = 0;
+    }
+    CURL *curl = (CURL *)curl_handle;
+    if (!curl || !url || !*url) {
+        return -1;
+    }
+
+    curl_buf_t buf = {0};
+    const char *agent = (ua && *ua) ? ua : "AKJiaSu/2.0.3";
+
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buf);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 6L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, agent);
+    curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+
+    CURLcode rc = curl_easy_perform(curl);
+    long st = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &st);
+
+    if (status) {
+        *status = st;
+    }
+    if (rc != CURLE_OK) {
+        free(buf.data);
+        return -1;
+    }
+    if (out) {
+        *out = buf.data ? buf.data : strdup("");
+    } else {
+        free(buf.data);
+    }
+    if (out_len) {
+        *out_len = buf.len;
+    }
+    return 0;
+}
+
+int akd_http_fetch(akd_ctx_t *ctx, const char *url, char **out, size_t *out_len,
+                   long *status)
+{
+    if (!ctx) {
+        return -1;
+    }
+    CURL *curl = curl_acquire();
+    if (!curl) {
+        return -1;
+    }
+    char ua[64];
+    snprintf(ua, sizeof(ua), "AKJiaSu/%s", ctx->cfg.client_version);
+    return akd_http_fetch_raw(curl, url, ua, out, out_len, status);
 }
 
 static void pick_error(json_object *root, char *err, size_t err_size)
@@ -172,7 +288,12 @@ static void pick_error(json_object *root, char *err, size_t err_size)
         }
     }
     long code = akd_json_long(root, "code", -1);
-    snprintf(err, err_size, "接口调用失败，code：%ld", code);
+    long errcode = akd_json_long(root, "errorcode", -1);
+    if (errcode > 0) {
+        snprintf(err, err_size, "接口调用失败，errorcode：%ld", errcode);
+    } else {
+        snprintf(err, err_size, "接口调用失败，code：%ld", code);
+    }
 }
 
 int akd_api_call(akd_ctx_t *ctx, const char *method, const char *url,
@@ -216,8 +337,12 @@ int akd_api_call(akd_ctx_t *ctx, const char *method, const char *url,
     }
     json_object *data_obj = NULL;
     bool has_data = json_object_object_get_ex(root, "data", &data_obj) && data_obj;
+    /* 登录族接口（yb_login/*）用 errorcode==0 表示成功，其余接口用 code==200 */
+    long errcode = akd_json_long(root, "errorcode", -1);
     bool ok;
-    if (code >= 0) {
+    if (errcode >= 0) {
+        ok = (errcode == 0) && !(has_success && !success);
+    } else if (code >= 0) {
         ok = (code == 200) && !(has_success && !success);
     } else {
         ok = success || has_data;
@@ -225,7 +350,8 @@ int akd_api_call(akd_ctx_t *ctx, const char *method, const char *url,
 
     if (!ok) {
         pick_error(root, err, err_size);
-        akd_log(ctx, "API fail: %s -> %s", url, err ? err : "");
+        akd_log(ctx, "API fail: %s -> %s (HTTP %ld) body=%.400s",
+                url, err ? err : "", resp.status, resp.body ? resp.body : "");
         json_object_put(root);
         akd_http_resp_free(&resp);
         return -1;

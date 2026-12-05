@@ -1,11 +1,12 @@
-/* AK 加速器控制台 —— 依据原客户端 SOUI 布局 XML 还原
-   坐标系：root 1258x840 → main_wnd 20,20,1218x800 → caption 80 / tabctrl 720 */
+/* AK 加速器控制台 —— 官方 SOUI 布局还原
+   坐标系：官方 root 1258x840，main_wnd = root 内缩 20 → 1218x800（即 .app）
+   所有位置/尺寸来自 skin_default 的 LAYOUT XML 原始数值，按画布等比缩放，不重排。 */
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 
 html, body {
   height: 100%;
-  background: #101114;
+  background: #0B0C0F;
   color: #D3D3D4;
   font-family: "Microsoft YaHei", "微软雅黑", "PingFang SC", sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -13,118 +14,90 @@ html, body {
 }
 
 button { font-family: inherit; cursor: pointer; border: 0; background: none; color: inherit; }
-input, textarea { font-family: inherit; outline: none; }
+input, textarea { font-family: inherit; outline: none; border: 0; }
 .hidden { display: none !important; }
 img { -webkit-user-drag: none; user-select: none; }
 
-.stage { position: relative; display: flex; justify-content: center; padding-top: 20px; overflow: hidden; }
+/* ===================== 画布（1218x800，等比缩放居中） ===================== */
+.stage { position: fixed; inset: 0; overflow: hidden; background: #0B0C0F; }
 
 .app {
-  position: relative;
-  width: 1258px;
-  height: 840px;
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 1218px; height: 800px;
+  margin: -400px 0 0 -609px;
+  transform-origin: 50% 50%;
   background: #18191D;
-  transform-origin: top center;
+  border-radius: 12px;
   overflow: hidden;
 }
 
-/* 游戏美术背景 1100x658 @118,57（main_wnd 内）→ app 138,77 */
+/* 游戏美术背景 game_pic_bkg 118,57 1100x658（scale=200，直接拉伸铺满） */
 .game-pic {
   position: absolute;
-  left: 138px; top: 77px;
+  left: 118px; top: 57px;
   width: 1100px; height: 658px;
-  background: url(/assets/mantle_bg.jpg) center / cover no-repeat;
+  background: url(/assets/mantle_bg.jpg) center / 100% 100% no-repeat;
 }
 
-/* 三面蒙层：左 347 / 上 85+140 / 下 154+276（颜色 #18191D） */
-.mantle { position: absolute; left: 20px; top: 20px; width: 1218px; height: 800px; pointer-events: none; }
+/* 三面蒙层：左 0..347 纯色 + 347..890 渐变；上 0..85 纯色 + 85..225 渐变；
+   下 370..524 渐变 + 524..800 纯色（色值 main_game_mantle_* = #18191D） */
+.mantle { position: absolute; inset: 0; pointer-events: none; }
 .mantle i { position: absolute; display: block; }
-.m-left {
-  left: 0; top: 0; width: 890px; height: 800px;
-  background: linear-gradient(90deg, #18191D 0, #18191D 39%, rgba(24,25,29,0) 100%);
-}
-.m-top {
-  left: 347px; top: 0; width: 871px; height: 225px;
-  background: linear-gradient(180deg, #18191D 0, #18191D 38%, rgba(24,25,29,0) 100%);
-}
-.m-bottom {
-  left: 347px; top: 370px; width: 871px; height: 430px;
-  background: linear-gradient(180deg, rgba(24,25,29,0) 0, #18191D 36%, #18191D 100%);
-}
-
-/* ===================== main_wnd 1218x800 @20,20 ===================== */
-.main-wnd {
-  position: absolute;
-  left: 20px; top: 20px;
-  width: 1218px; height: 800px;
-  background: transparent;
-}
+.m-left  { left: 0;    top: 0;   width: 890px; height: 800px;
+           background: linear-gradient(90deg, #18191D 0, #18191D 39%, rgba(24,25,29,0) 100%); }
+.m-top   { left: 347px; top: 0;  width: 871px; height: 225px;
+           background: linear-gradient(180deg, #18191D 0, #18191D 37.8%, rgba(24,25,29,0) 100%); }
+.m-bottom{ left: 347px; top: 370px; width: 871px; height: 430px;
+           background: linear-gradient(180deg, rgba(24,25,29,0) 0, #18191D 35.8%, #18191D 100%); }
 
 /* ===================== 标题栏 caption 1218x80 ===================== */
 .caption { position: absolute; left: 0; top: 0; width: 1218px; height: 80px; }
 
 .logo { position: absolute; left: 37px; top: 19px; width: 176px; height: 58px; }
 
-.main-tabs { position: absolute; left: 0; top: 0; width: 1218px; height: 80px; }
-
+/* Tab：官方 tabbtn x = 250 / 331 / 430 / 511；后两位（充值/活动中心）授权前不呈现，
+   位置留空（.mtab 为绝对定位，第三/四位的 180 / 261 不占位也就不显示） */
+.main-tabs { position: absolute; left: 250px; top: 32px; height: 26px; }
 .mtab {
-  position: absolute;
-  top: 32px;
-  height: 26px;
-  display: flex; align-items: flex-start;
-  line-height: 18px;
-  font-size: 18px;
-  font-weight: 700;
+  position: absolute; top: 0;
+  height: 26px; line-height: 26px;
+  font-size: 18px; font-weight: 700;
   color: #9C9C9C;
-  padding: 0;
   white-space: nowrap;
   transition: color .16s;
 }
+.mtab:nth-child(1) { left: 0; }
+.mtab:nth-child(2) { left: 81px; }
 .mtab:hover { color: #E8E8E8; }
 .mtab.active { color: #FFFFFF; }
-.mtab:nth-child(1) { left: 250px; }
-.mtab:nth-child(2) { left: 331px; }
-
-.mtab::after {
+.mtab.active::after {
   content: "";
-  position: absolute;
-  left: 0; top: 26px;
-  width: 100%; height: 4px;
-  border-radius: 2px;
+  position: absolute; left: 0; top: 26px;
+  width: 100%; height: 4px; border-radius: 2px;
   background: linear-gradient(90deg, #FE5451, #FD7453);
-  opacity: 0;
-  transition: opacity .16s;
 }
-.mtab.active::after { opacity: 1; }
 
-/* 搜索框：左缘对齐官方截图 777（caption right 245） */
+/* 搜索框 edit_search 216x28：背景直接用官方 scaleframe 皮肤（3 态横排，此处取 1/2 态做
+   常态与 hover），已按 marginex 30,2,44,2 做水平九宫拼接 → 放大镜在右端不变形。
+   文本 padding 15/25、占位色 #616161、正文 #DEDEDE 均来自 XML / 颜色表。 */
 .caption-search {
-  position: absolute;
-  right: 245px; top: 30px;
+  position: absolute; left: 836px; top: 30px;
   width: 216px; height: 28px;
-  border-radius: 14px;
-  background: #18191D;
-  border: 1px solid #2C2D32;
+  background: url(/assets/search_bg.png) 0 0 / 100% 100% no-repeat;
 }
-.caption-search .search-ico {
-  position: absolute; right: 10px; top: 7px;
-  width: 14px; height: 14px;
-  background: url(/assets/search_icon.png) 0 0 / 300% 100% no-repeat;
-  opacity: .55;
-}
+.caption-search:hover { background-image: url(/assets/search_bg_hover.png); }
 .caption-search input {
-  position: absolute; left: 0; top: 0;
-  width: 100%; height: 26px;
-  background: none; border: 0;
-  padding: 0 30px 0 14px;
-  font-size: 12px;
-  color: #D3D3D4;
+  width: 100%; height: 100%;
+  padding: 0 25px 0 15px;
+  background: none; font-size: 12px; color: #DEDEDE;
 }
-.caption-search input::placeholder { color: #6E6F75; }
+.caption-search input::placeholder { color: #616161; }
 .caption-search input::-webkit-search-cancel-button { display: none; }
 
+/* 登录 54x26（随窗口按钮精简整体右移 98px，与设置图标保持官方 17px 间距） */
 .btn-login {
-  position: absolute; left: 964px; top: 31px;
+  position: absolute; left: 1062px; top: 31px;
   width: 54px; height: 26px;
   border-radius: 4px;
   font-size: 14px; color: #FFFFFF;
@@ -132,42 +105,45 @@ img { -webkit-user-drag: none; user-select: none; }
 }
 .btn-login:hover { background: linear-gradient(90deg, #FF7270, #FF7E5F); }
 
+/* 头像 user_avatar 32x32 */
 .avatar {
-  position: absolute; left: 991px; top: 28px;
+  position: absolute; left: 1089px; top: 28px;
   width: 32px; height: 32px;
   border-radius: 50%;
-  font-size: 13px; color: #FFFFFF;
-  background: url(/assets/avatar_default.png) center / 100% 100% no-repeat;
-  line-height: 32px; text-align: center;
+  background: #33353B url(/assets/avatar_default.png) center / cover no-repeat;
 }
-.avatar:hover { box-shadow: 0 0 0 1px rgba(255,120,110,.6); }
+.avatar:hover { box-shadow: 0 0 0 1px rgba(255,120,110,.7); }
 
-.win-tools { position: absolute; left: 0; top: 0; width: 1218px; height: 80px; }
+/* 窗口按钮：官方 客服 1040 / 手机 1074 / 设置 1104 / 最小化 1138 / 关闭 1172 @36
+   客服 / 手机端 / 最小化 Web 控制台不提供 → 只留设置与关闭，按官方 34px 节奏右对齐
+   （关闭仍在官方原位 1172，设置左移到 1138，避免中间空出 68px 的断口） */
+.win-tools { position: absolute; left: 0; top: 0; width: 1218px; height: 80px; pointer-events: none; }
 .win-tool {
   position: absolute; top: 36px;
   width: 16px; height: 16px;
   background-repeat: no-repeat;
   background-position: 0 0;
   background-size: 300% 100%;
-  opacity: .8;
+  opacity: .62;
+  pointer-events: auto;
 }
 .win-tool:hover { opacity: 1; }
-.ico-setting { left: 1104px; background-image: url(/assets/win_setting.png); }
+.ico-setting { left: 1138px; background-image: url(/assets/win_setting.png); }
+.ico-close   { left: 1172px; background-image: url(/assets/win_close.png); }
 
-/* ===================== 左栏 我的游戏 190x675 @30,95 ===================== */
+/* ===================== 左栏 30,95 190x675 ===================== */
 .sidebar {
   position: absolute; left: 30px; top: 95px;
   width: 190px; height: 675px;
   border-radius: 15px;
   background: #212226;
   overflow: hidden;
-  display: flex; flex-direction: column;
 }
 
+/* 列表：item 190x60 */
 .game-list {
-  position: relative; left: 0; top: 0;
-  width: 190px;
-  flex: 0 1 auto; max-height: 615px;
+  position: absolute; left: 0; top: 0;
+  width: 190px; height: 480px;
   overflow-y: auto; overflow-x: hidden;
 }
 .game-list::-webkit-scrollbar { width: 4px; }
@@ -176,127 +152,275 @@ img { -webkit-user-drag: none; user-select: none; }
 
 .game-item {
   position: relative;
-  height: 60px;
-  cursor: pointer;
+  display: flex; align-items: center;
+  width: 190px; height: 60px;
+  /* 官方 my_game_item：marginSkin 12,15,148,15（icon 12,15 30x30）
+     + style padding_left=50 / padding_right=35 */
+  padding: 0 35px 0 50px;
+  text-align: left;
+  transition: background .14s;
 }
-.game-item:hover { background: #2E2F34; }
+.game-item:hover { background: #2A2B30; }
 .game-item.active { background: #2A2B30; }
 
+/* icon 槽位固定 30x30，图与首字回退都放在槽内，避免绝对定位后文字压到图标上 */
 .game-item .ico {
   position: absolute; left: 12px; top: 15px;
+  display: flex; align-items: center; justify-content: center;
   width: 30px; height: 30px;
   border-radius: 6px;
-  background: linear-gradient(135deg, #3A3B41, #26272B);
-  color: #D3D3D4; font-size: 13px;
-  display: flex; align-items: center; justify-content: center;
+  background: #33353B;
   overflow: hidden;
 }
-.game-item .txt {
-  position: absolute; left: 50px; right: 8px; top: 0;
-  height: 60px;
-  display: flex; align-items: center;
+.game-item .ico-img {
+  display: block;
+  width: 30px; height: 30px;
+  object-fit: cover;
 }
+.game-item .ico-ch {
+  display: none;
+  font-size: 13px; font-weight: 600; color: #C9C9C9;
+}
+.game-item .txt { flex: 1; min-width: 0; }
+/* 官方 mygame_item_normal = #FFFFFFFF，14 → 12px 微软雅黑（POI 2 倍图，实际 12px） */
 .game-item .txt b {
+  display: block;
   font-size: 12px; font-weight: 400; color: #FFFFFF;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .game-item .txt small { display: none; }
 .game-item.active .txt b { color: #FFFFFF; }
 
-.empty {
-  padding: 24px 16px;
-  font-size: 12px;
-  color: #6E6F75;
-  line-height: 1.7;
+/* 侧栏删除按钮：官方 my_game_del 12x12 @(164,24)，item 190x60 → right 14、垂直居中。
+   原端 visible=0 + trackMouseEvent，即常驻布局、hover 该行才出现。 */
+.game-item .gi-del {
+  position: absolute; right: 14px; top: 24px;
+  width: 12px; height: 12px; padding: 0;
+  background: url(/assets/gameitem_del.png) center / 12px 12px no-repeat;
+  opacity: 0; pointer-events: none;
+  transition: opacity .12s;
 }
+.game-item:hover .gi-del { opacity: 1; pointer-events: auto; }
+.game-item .gi-del:hover { background-image: url(/assets/gameitem_del_hover.png); }
 
-.allgame {
-  position: relative; left: 0; top: 0;
-  width: 190px; height: 60px;
-  flex: none;
-  background: #212226;
-}
-.allgame:hover { background: #2E2F34; }
-.allgame-ico {
-  position: absolute; left: 12px; top: 15px;
-  width: 30px; height: 30px;
-  background: url(/assets/allgame.png) 0 0 / 100% 100% no-repeat;
-}
-.allgame em {
-  position: absolute; left: 50px; top: 0;
-  height: 60px; line-height: 60px;
-  font-style: normal; font-size: 12px; color: #9C9C9C;
-}
-
-/* 免费时段提示（XML skin_mygame_free_time_tip_png 25,609 141x51）
-   仅在免费时段 00:00-14:00（北京时间）显示 */
-.free-tip {
-  flex: none;
-  margin: 0 0 15px 25px;
-  font-size: 12px; line-height: 19px; color: #6E6F75;
-}
-.free-tip em { display: block; font-style: normal; color: #9C9C9C; }
-/* ===================== 工作区 968x720 @230,80 ===================== */
-.workspace { position: absolute; left: 230px; top: 80px; width: 968px; height: 720px; }
-.page { position: absolute; left: 0; top: 0; width: 968px; height: 720px; }
-
-/* ---------- 内页1：游戏详情 ---------- */
-.msg-bar {
-  position: absolute; left: 20px; top: 15px;
-  width: 938px; height: 26px;
-  border-radius: 4px;
-  background: linear-gradient(90deg, rgba(54,55,61,.9), rgba(76,77,85,.15));
+/* 底部两个 40px 按钮位：12,504 / 12,554 */
+.side-btn {
+  position: absolute; left: 12px;
+  width: 166px; height: 40px;
   display: flex; align-items: center;
+  padding-left: 16px;
+  gap: 10px;
+  border-radius: 4px;
+  background: #2A2B30;
+  font-size: 13px; color: #D3D3D4;
+  transition: background .14s;
+}
+.side-dev { top: 504px; }
+.side-btn:hover { background: #33353B; }
+.side-dev.active { background: #33353B; color: #FFFFFF; box-shadow: inset 0 0 0 1px #FE5453; }
+/* 内网设备图标：SVG 描边用 currentColor，随按钮文字色（#D3D3D4 → hover 白）变化 */
+.sb-ico {
+  flex: none; width: 16px; height: 16px;
+  color: #9EA0A8;
+  transition: color .14s;
+}
+.side-dev:hover .sb-ico { color: #E8E8E8; }
+.side-dev.active .sb-ico { color: #FE5453; }
+
+/* 免费时间段 mygame_free_time_tip 25,609 141x51（2 倍图 282x102）
+   官方是纯静态 img（visible 恒为 1），文字已烘进素材，这里不能再叠文字 */
+.free-tip {
+  position: absolute; left: 25px; top: 609px;
+  width: 141px; height: 51px;
+  background: url(/assets/free_time_tip.png) 0 0 / 100% 100% no-repeat;
+  pointer-events: none;
+}
+
+.empty { padding: 14px; font-size: 12px; color: #6E6F75; text-align: center; }
+
+/* ===================== 工作区 250,80 968x720 ===================== */
+.workspace {
+  position: absolute; left: 250px; top: 80px;
+  width: 968px; height: 720px;
+}
+.wpage { position: absolute; inset: 0; }
+
+/* ---------- 游戏库（tileview 30,52,-6,-30） ---------- */
+.page-library { display: flex; flex-direction: column; }
+/* 搜索结果头：对齐官方 search_success_wnd（「返回」+「共搜索到 N 个结果」）。
+   官方配色：常态 #9C9C9C，hover 与结果数字走品牌红渐变 #FE5451→#FD7453。 */
+.lib-search-head {
+  flex: none;
+  display: flex; align-items: center; gap: 10px;
+  height: 48px; padding: 0 0 0 33px;
+}
+.lib-search-head .ls-back {
+  height: 20px; padding: 0; border: 0; background: none; cursor: pointer;
+  font-size: 14px; color: #9C9C9C;
+}
+.lib-search-head .ls-back:hover {
+  background: linear-gradient(90deg, #FE5451, #FD7453);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.lib-search-head .ls-tip { font-size: 14px; color: #9C9C9C; }
+.lib-search-head .ls-num {
+  font-style: normal; margin: 0 3px;
+  background: linear-gradient(90deg, #FE5451, #FD7453);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.lib-filters {
+  flex: none;
+  display: flex; align-items: center; gap: 26px;
+  padding: 14px 0 0 33px;
+  overflow-x: auto; white-space: nowrap;
+}
+.lf-btn { position: relative; flex: none; height: 32px; font-size: 14px; color: #8A8A90; }
+.lf-btn:hover { color: #D3D3D4; }
+.lf-btn.active { color: #FFFFFF; }
+.lf-btn.active::after {
+  content: "";
+  position: absolute; left: 50%; bottom: 0;
+  width: 18px; height: 2px; margin-left: -9px;
+  border-radius: 1px; background: #FE5451;
+}
+/* tile 136x227（图 136x188） */
+.lib-grid {
+  flex: 1 1 auto; min-height: 0;
+  margin: 8px 6px 0 30px;
+  overflow-y: auto; overflow-x: hidden;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 136px);
+  gap: 15px 34px;
+  align-content: start;
+}
+.lib-grid .empty { grid-column: 1 / -1; }
+.lib-grid::-webkit-scrollbar { width: 8px; }
+.lib-grid::-webkit-scrollbar-thumb { background: #3A3B41; border-radius: 4px; }
+.lib-card { display: block; width: 136px; text-align: left; }
+.lc-cover {
+  position: relative; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  width: 136px; height: 188px;
+  border-radius: 6px;
+  background: linear-gradient(150deg, #33353B 0%, #202126 100%);
+  font-size: 32px; font-weight: 600; color: rgba(255,255,255,.26);
+}
+.lc-letter { display: block; }
+.lc-photo {
+  position: absolute; left: 0; top: 0;
+  width: 100%; height: 100%;
+  object-fit: cover; display: block;
+}
+.lib-card:hover .lc-cover { box-shadow: inset 0 0 0 1px #FE5451, 0 6px 16px rgba(0,0,0,.35); }
+.lc-name {
+  display: block; margin-top: 2px; height: 19px; line-height: 19px;
+  font-size: 14px; color: #FFFFFF;
+  text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.lc-sub {
+  display: block; height: 15px; line-height: 15px;
+  font-size: 12px; font-style: normal; color: #8A8A90;
+  text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.lc-sub:empty { display: none; }
+
+/* ===================== 加速页滑动容器（tabctrl4 animateType=1） ===================== */
+.accel-view { position: absolute; inset: 0; overflow: hidden; }
+.accel-view > .wpage {
+  transition: transform .34s cubic-bezier(.22,.61,.36,1);
+  will-change: transform;
+}
+.page-accel { transform: translateX(100%); }
+.accel-view.to-accel .page-game { transform: translateX(-100%); }
+.accel-view.to-accel .page-accel { transform: translateX(0); }
+
+/* ===================== page0：游戏详情 968x720 ===================== */
+/* game_msg_wnd 0,15 938x26 */
+.game-msg {
+  position: absolute; left: 0; top: 15px;
+  width: 938px; height: 26px;
+  display: flex; align-items: center;
+  border-radius: 4px;
+  background: linear-gradient(90deg, rgba(54,55,61,.92), rgba(76,77,85,.14));
 }
 .msg-tip {
-  position: absolute; left: 10px; top: 5px;
-  width: 16px; height: 16px;
+  flex: none; width: 16px; height: 16px; margin: 0 8px 0 10px;
   background: url(/assets/details_msg_tip.png) 0 0 / 100% 100% no-repeat;
 }
-.msg-bar span { position: absolute; left: 29px; top: 6px; font-size: 12px; color: rgba(255,255,255,.7); }
+.game-msg span { font-size: 12px; color: rgba(255,255,255,.7); }
 
-/* 名称与平台/时间行左对齐到内容区 20（原客户端 msg 条隐藏时不占位） */
+/* game_name_wnd 0,[10 938x37 */
+.game-head { position: absolute; left: 0; top: 10px; height: 37px; display: flex; align-items: center; }
+.gh-exip {
+  flex: none; width: 26px; height: 24px; margin-right: 13px;
+  background: url(/assets/game_exip.png) 0 0 / 300% 100% no-repeat;
+}
 .gname {
-  position: absolute; left: 20px; top: 15px;
-  max-width: 700px; height: 37px; line-height: 37px;
+  height: 37px; line-height: 37px;
   font-size: 28px; font-weight: 700; color: #FFFFFF;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.game-msg:not(.hidden) ~ .game-head { top: 51px; }
 
+/* game_platform 0,67（14px #B9B9B9，单行无省略） */
 .gplatform {
-  position: absolute; left: 20px; top: 72px;
+  position: absolute; left: 0; top: 67px;
   height: 20px; line-height: 20px;
   font-size: 14px; color: #B9B9B9;
+  white-space: nowrap;
 }
+.gp-item { margin-right: 24px; }
+.gp-item em { font-style: normal; color: #FFFFFF; }
+.gp-ico {
+  display: inline-block; vertical-align: -3px;
+  width: 16px; height: 16px; margin-right: 5px;
+  background: url(/assets/details_info.png) 0 0 / 300% 100% no-repeat;
+  opacity: .75;
+}
+.gp-dim { font-size: 12px; color: rgba(255,255,255,.42); }
+.gp-dim:empty { display: none; }
+.game-msg:not(.hidden) ~ .gplatform { top: 108px; }
 
+/* game_date 0,107（accelDate：14px rgba(255,255,255,.7)） */
 .gdate {
-  position: absolute; left: 20px; top: 112px;
-  height: 20px; line-height: 20px; padding-left: 22px;
+  position: absolute; left: 0; top: 107px;
+  height: 20px; line-height: 20px;
+  padding-left: 22px;
   font-size: 14px; color: rgba(255,255,255,.7);
 }
-/* 素材 96x32，3 态横排，只显示第 1 态（16x16） */
+.gdate em { font-style: normal; color: #FFFFFF; }
+.gd-sep { display: inline-block; width: 22px; }
+/* 未选游戏：gplatform 位置显示官方空态「尚未选择游戏」，平台/统计行隐藏 */
+.page-game:not(.has-game) .gp-live,
+.page-game:not(.has-game) .gp-dim,
+.page-game:not(.has-game) .gdate { display: none; }
+.page-game.has-game .gp-empty { display: none; }
+.gp-empty { display: inline-flex; align-items: center; font-size: 14px; color: #B9B9B9; }
 .gdate::before {
   content: "";
   position: absolute; left: 0; top: 2px;
   width: 16px; height: 16px;
   background: url(/assets/details_info.png) 0 0 / 300% 100% no-repeat;
 }
-/* XML 中 game_date 无数据时 visible=0 */
 .gdate:empty { display: none; }
+.game-msg:not(.hidden) ~ .gdate { top: 148px; }
 
-.gbtns { position: absolute; left: 20px; top: 349px; width: 359px; height: 50px; }
-/* XML 中 game_sel_area / game_one_speed 未选游戏时 visible=0 */
-.page-game:not(.has-game) .gbtns { display: none; }
+/* 按钮组 0,349（170x50，间距 19） */
+.game-cta { position: absolute; left: 0; top: 349px; display: flex; gap: 19px; }
+.page-game:not(.has-game) .game-cta { display: none; }
 .gbtn {
-  position: absolute; top: 0;
+  position: relative;
   width: 170px; height: 50px;
   border-radius: 6px;
   font-size: 16px;
   text-align: left;
   padding-left: 65px;
   white-space: nowrap;
+  transition: background .16s;
 }
-.gbtn-sel { left: 0; background: #2A2B30; color: #9C9C9C; }
+.gbtn-sel { background: #2A2B30; color: #9C9C9C; }
 .gbtn-sel:hover { background: #36373D; color: #D8D8D8; }
 .gbtn-sel::before {
   content: "";
@@ -304,12 +428,7 @@ img { -webkit-user-drag: none; user-select: none; }
   width: 20px; height: 20px;
   background: url(/assets/sel_area.png) 0 0 / 300% 100% no-repeat;
 }
-.gbtn-speed {
-  left: 189px;
-  padding-left: 65px;
-  color: #FFFFFF; font-weight: 700;
-  background: linear-gradient(90deg, #FE5451, #FD7453);
-}
+.gbtn-speed { color: #FFFFFF; font-weight: 700; background: linear-gradient(90deg, #FE5451, #FD7453); }
 .gbtn-speed:hover { background: linear-gradient(90deg, #FF7270, #FF7E5F); }
 .gbtn-speed::before {
   content: "";
@@ -318,39 +437,90 @@ img { -webkit-user-drag: none; user-select: none; }
   background: url(/assets/speed_bolt.png) 0 0 / 300% 100% no-repeat;
 }
 
-/* 会员卡 578,456 360x234 */
+/* game_speed_wnd 0,349 359x50（进度 8,30 343x12；权益动画 261,5 90x20） */
+.speed-box {
+  position: absolute; left: 0; top: 349px;
+  width: 359px; height: 50px;
+  border-radius: 4px;
+  background: #2A2B30;
+  overflow: hidden;
+}
+.sp-text { position: absolute; left: 8px; top: 8px; font-size: 12px; color: #FFFFFF; }
+.sp-bar {
+  position: absolute; left: 8px; top: 30px;
+  width: 343px; height: 12px;
+  border-radius: 3px;
+  background: #444547;
+  overflow: hidden;
+}
+.sp-bar i {
+  display: block; width: 0; height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #FE5451, #FD7453);
+  transition: width .18s linear;
+}
+.sp-equity {
+  position: absolute; left: 261px; top: 5px;
+  width: 90px; height: 20px;
+  overflow: hidden;
+}
+.sp-equity img {
+  display: block; width: 90px; height: 140px;
+  animation: equityScroll 6s linear infinite;
+}
+@keyframes equityScroll {
+  0%   { transform: translateY(20px); }
+  100% { transform: translateY(-120px); }
+}
+
+/* advert_wnd 0,456 548x234：官方运营位，授权前不呈现 —— 只保留尺寸占位，不绘制任何框 */
+.promo-slot {
+  position: absolute; left: 0; top: 456px;
+  width: 548px; height: 234px;
+  pointer-events: none;
+}
+
+/* 用户信息 rgnWnd 578,456 360x234 */
 .user-card {
-  position: absolute; left: 598px; top: 456px;
+  position: absolute; left: 578px; top: 456px;
   width: 360px; height: 234px;
   border-radius: 15px;
   background: #212226 url(/assets/userarea_bg.png) center / 100% 100% no-repeat;
   overflow: hidden;
 }
-.uc-title { position: absolute; left: 33px; top: 46px; font-size: 14px; font-weight: 400; color: #969696; }
+/* user_area_title 33,46 */
+.uc-title {
+  position: absolute; left: 33px; top: 42px;
+  height: 20px; line-height: 20px;
+  font-size: 14px; font-weight: 400; color: #969696;
+}
+/* 时长区 33,71 280x40 */
 .uc-time {
   position: absolute; left: 33px; top: 71px;
-  height: 40px; width: 280px;
-  display: flex; align-items: baseline; gap: 6px;
+  height: 40px;
+  display: flex; align-items: flex-start;
+  white-space: nowrap;
 }
-.uc-time b { font-size: 30px; font-weight: 700; color: #FFFFFF; line-height: 40px; }
-.uc-time span { font-size: 16px; color: #FFFFFF; }
-/* 时长后的操作按钮 [10,8 60x26（圆角 13、bold 12）
-   login / buy：skin_userarea_login_png 红渐变
-   start / unfreeze：skin_userarea_time_png 绿渐变 + start 图标 10,7 12x12、padding_left 24
-   stop：skin_userarea_login_png + stop 图标、padding_left 24
-   card_detail：skin_userarea_card_detail 米色渐变、文本 #73483A */
+/* user_time_hours 30 bold @0,6；单位 16px @[6,10 */
+.uc-time b {
+  font-size: 30px; font-weight: 700; color: #FFFFFF;
+  line-height: 34px;
+}
+.uc-time span { margin: 0 6px 0 6px; font-size: 16px; color: #FFFFFF; line-height: 40px; }
+/* 按钮 60x26 @[10,8 */
 .uc-action {
-  position: relative;
   align-self: flex-start;
   margin: 8px 0 0 10px;
-  width: 60px; height: 26px;
-  border-radius: 13px;
+  min-width: 60px; height: 26px;
+  padding: 0 10px;
+  border-radius: 4px;
   font-size: 12px; font-weight: 700; color: #FFFFFF;
   background: linear-gradient(90deg, #FE5451, #FD7453);
   white-space: nowrap;
 }
 .uc-action:hover { background: linear-gradient(90deg, #FF7270, #FF8C71); }
 .uc-action.is-time {
+  position: relative;
   text-align: left; padding-left: 24px;
   background: linear-gradient(90deg, #489C39, #5DC546);
 }
@@ -362,184 +532,243 @@ img { -webkit-user-drag: none; user-select: none; }
   width: 12px; height: 12px;
   background: url(/assets/userarea_start.png) 0 0 / 300% 100% no-repeat;
 }
-.uc-action.is-stop { text-align: left; padding-left: 24px; }
+.uc-action.is-stop { position: relative; text-align: left; padding-left: 24px; }
 .uc-action.is-stop::before { background-image: url(/assets/userarea_stop.png); }
 
-.uc-expire { position: absolute; left: 33px; top: 121px; font-size: 12px; color: #969696; }
+/* user_expire_text 33,121 */
+.uc-expire {
+  position: absolute; left: 33px; top: 121px;
+  height: 15px; line-height: 15px;
+  font-size: 12px; color: #969696;
+}
 .uc-expire em { font-style: normal; color: #C9C9C9; }
 
-/* ---------- 内页2：加速详情 ---------- */
-.page-accel .accel-main {
-  position: absolute; left: 20px; top: 15px;
-  width: 698px; height: 675px;
-  border-radius: 15px; background: #212226;
+/* user_area_detail 313,67 36x52 */
+.uc-arrow {
+  position: absolute; left: 313px; top: 67px;
+  width: 36px; height: 52px;
+  background: url(/assets/userarea_details.png) 0 0 / 300% 100% no-repeat;
+  opacity: .9;
 }
+.uc-arrow:hover { opacity: 1; }
 
-/* 素材 skin_gameitem_default_bkg_png（2 倍图 320x440） */
+/* 底部条 0,174 360x60 @#333336 */
+.uc-foot {
+  position: absolute; left: 0; top: 174px;
+  width: 360px; height: 60px;
+  background: #333336;
+}
+.uc-sep { position: absolute; top: 22px; width: 1px; height: 16px; background: #474747; }
+.uc-link {
+  position: absolute; top: 24px;
+  font-size: 12px; color: #9C9C9C;
+  white-space: nowrap;
+}
+.uc-link:hover { color: #FF6461; }
+
+/* ===================== page1：加速详情 968x720 ===================== */
+/* 主面板：原端 0,15 698x675（右侧 728,15 210x675 的加速工具/攻略栏已整块移除）。
+   右侧栏拿掉后不再写死 698，改成撑满页面宽度（968 - 30 右边距 = 938，
+   与游戏详情页同级宽度一致），否则右侧会空出一整条 270px 的留白 */
+.accel-main {
+  position: absolute; left: 0; top: 15px; right: 30px; bottom: 30px;
+  border-radius: 15px;
+  background: #212226;
+  overflow: hidden;
+}
+/* accel_game_img 30,30 160x220 */
 .accel-thumb {
   position: absolute; left: 30px; top: 30px;
   width: 160px; height: 220px;
   border-radius: 8px; overflow: hidden;
-  background: url(/assets/gameitem_bg.png) 0 0 / 100% 100% no-repeat;
+  background: url(/assets/gameitem_bg.png) center / 100% 100% no-repeat;
 }
-
-.accel-name { position: absolute; left: 220px; top: 28px; width: 470px; height: 37px; overflow: hidden; }
+/* 游戏美术图（/api/gamepic/<id>）按短边铺满，不拉伸变形 */
+.accel-thumb.has-pic { background-size: cover; }
+/* game_name_wnd 220,28 */
+.accel-name { position: absolute; left: 220px; top: 28px; height: 37px; display: flex; align-items: center; }
 .accel-name h1 {
+  height: 37px; line-height: 37px;
   font-size: 28px; font-weight: 700; color: #FFFFFF;
-  line-height: 37px; padding-left: 39px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .accel-name .exip-ico {
-  position: absolute; left: 0; top: 7px;
-  width: 26px; height: 24px;
+  flex: none; width: 26px; height: 24px; margin-right: 13px;
   background: url(/assets/game_exip.png) 0 0 / 300% 100% no-repeat;
-  display: none;
+  display: none; /* game_name_exip 仅在「独享IP」游戏显示，当前无该数据源 */
 }
-
+/* 区服节点条 220,92 448x26（随主面板拉伸，右端留 30） */
 .node-bar {
-  position: absolute; left: 220px; top: 92px;
-  width: 448px; height: 26px;
-  border-radius: 4px; background: #2A2B30;
+  position: absolute; left: 220px; top: 92px; right: 30px;
+  height: 26px;
+  border-radius: 4px;
+  background: #2A2B30;
 }
-.nb-text {
-  position: absolute; left: 29px; top: 0;
-  max-width: 320px; height: 26px; line-height: 26px;
-  font-size: 12px; color: #9C9C9C;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-/* 有线图标 skin_accel_wired_png（3 态 2 倍图 78x24，单态 13x12 @14,8） */
 .nb-ico {
-  position: absolute; left: 14px; top: 8px;
+  position: absolute; left: 14px; top: 7px;
   width: 13px; height: 12px;
   background: url(/assets/accel_wired.png) 0 0 / 300% 100% no-repeat;
   opacity: .8;
 }
+/* 区服文字：右侧要让出「切换区服」64 + 收藏 32 两个按钮 */
+.nb-text {
+  position: absolute; left: 33px; right: 96px; top: 0;
+  height: 26px; line-height: 26px;
+  font-size: 12px; color: #D3D3D4;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .nb-btn { position: absolute; top: 0; width: 32px; height: 26px; }
-/* 切换区服底衬 #36373D @384,0 64x26 */
-.nb-change { left: 384px; width: 64px; background: #36373D; border-radius: 4px; }
-.nb-div { position: absolute; left: 416px; top: 8px; width: 1px; height: 10px; background: rgba(255,255,255,.14); }
-.nb-star { left: 416px; }
+.nb-change { right: 32px; width: 64px; background: #36373D; border-radius: 4px; }
+.nb-change:hover { background: #404148; }
+.nb-div { position: absolute; right: 32px; top: 8px; width: 1px; height: 10px; background: rgba(255,255,255,.14); }
+.nb-star { right: 0; }
 .change-ico {
-  position: absolute; left: 10px; top: 8px;
-  width: 12px; height: 12px;
+  position: absolute; left: 20px; top: 8px;
+  width: 12px; height: 10px;
   background: url(/assets/change_area.png) 0 0 / 300% 100% no-repeat;
 }
 .nb-star::before {
   content: "";
   position: absolute; left: 10px; top: 7px;
   width: 12px; height: 12px;
-  background: #8A8A8E;
-  clip-path: polygon(50% 0%, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%);
+  background: url(/assets/node_delay.png) 0 0 / 300% 100% no-repeat;
 }
 .nb-change:hover .change-ico, .nb-star:hover::before { opacity: .75; }
 
+/* 指标区 220,140 448x100 @#2A2B30 r10；数值 22 bold @y28，标签 12 @y60
+   （原端是 26/133/240/340 的绝对坐标 + 固定 100 宽，面板从 448 拉到 688 后
+    改成 space-between 等距铺开，左右各留 30，避免右侧空出一块） */
 .metrics {
-  position: absolute; left: 220px; top: 140px;
-  width: 448px; height: 100px;
-  border-radius: 10px; background: #2A2B30;
+  position: absolute; left: 220px; top: 140px; right: 30px;
+  height: 100px;
+  border-radius: 10px;
+  background: #2A2B30;
+  display: flex; align-items: flex-start; justify-content: space-between;
+  padding: 0 30px;
+  box-sizing: border-box;
 }
-.metric { position: absolute; top: 0; width: 107px; height: 100px; }
-.metric.m1 { left: 26px; }
-.metric.m2 { left: 133px; }
-.metric.m3 { left: 240px; }
-.metric.m4 { left: 340px; width: 100px; }
+.metric { position: relative; flex: 0 0 100px; width: 100px; height: 100px; }
 .metric b {
-  position: absolute; left: 0; top: 28px; width: 100%;
-  font-size: 22px; font-weight: 700; line-height: 26px; color: #FFFFFF;
+  position: absolute; left: 0; top: 24px;
+  font-size: 22px; font-weight: 700; color: #FFFFFF; line-height: 26px;
   white-space: nowrap;
 }
-/* unitWnd：单位 12px，unitPos="0,7"（相对数值基线再下移 7） */
-.metric b .mu {
-  position: relative; top: 7px;
-  margin-left: 1px;
-  font-size: 12px; font-weight: 400; font-style: normal;
-}
-.metric.m3 b { top: 27px; }
+.metric b .mu { margin-left: 2px; font-size: 12px; font-weight: 400; font-style: normal; }
 .metric em {
-  position: absolute; left: 0; top: 60px; width: 100%;
-  font-size: 12px; font-style: normal; color: #9C9C9C; white-space: nowrap;
+  position: absolute; left: 0; top: 60px;
+  font-size: 12px; font-style: normal; color: #9C9C9C;
 }
 
+/* 网络链路 220,262 448x118（随面板拉伸：电脑图标钉左、服务器图标钉右、
+   中间「加速网络」节点居中，箭头两端自适应） */
 .netpanel {
-  position: absolute; left: 220px; top: 262px;
-  width: 448px; height: 118px;
-  border-radius: 10px; background: #2A2B30;
+  position: absolute; left: 220px; top: 262px; right: 30px;
+  height: 118px;
+  border-radius: 10px;
+  background: #1B1C20;
 }
 .net-ico { position: absolute; width: 40px; height: 40px; background-position: 0 0; background-size: 100% 100%; background-repeat: no-repeat; }
 .net-pc { left: 29px; top: 26px; background-image: url(/assets/nethelper_pc.png); }
-.net-accel { left: 203px; top: 26px; background-image: url(/assets/nethelper_accel.png); }
-.net-server { left: 379px; top: 26px; background-image: url(/assets/nethelper_server.png); }
-.net-arrow { position: absolute; top: 49px; width: 117px; height: 4px; background: url(/assets/arrow_line.png) 0 0 / 100% 100% no-repeat; }
-.net-arrow.a1 { left: 77px; }
-.net-arrow.a2 { left: 251px; }
-.net-label { position: absolute; top: 80px; font-size: 12px; color: #FFFFFF; }
-.net-label.l1 { left: 37px; }
-.net-label.l2 { left: 211px; }
-.net-label.l3 { left: 382px; }
+.net-accel { left: calc(50% - 20px); top: 26px; background-image: url(/assets/nethelper_accel.png); }
+.net-server { right: 29px; top: 26px; background-image: url(/assets/nethelper_server.png); }
+.net-arrow { position: absolute; top: 49px; height: 4px; background: url(/assets/arrow_line.png) 0 0 / 100% 100% no-repeat; }
+.net-arrow.a1 { left: 77px; right: calc(50% + 28px); }
+.net-arrow.a2 { left: calc(50% + 28px); right: 77px; }
+.net-label { position: absolute; top: 80px; font-size: 12px; color: #9C9C9C; }
+.net-label.l1 { left: 37px; max-width: 66px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.net-label.l2 { left: calc(50% - 12px); }
+.net-label.l3 { right: 30px; }
 .net-sub { position: absolute; font-size: 12px; color: #9C9C9C; }
 .net-sub.s1 { left: 105px; top: 24px; color: #FFFFFF; }
-.net-sub.s2 { left: 279px; top: 24px; color: #FFFFFF; }
+.net-sub.s2 { left: calc(50% + 55px); top: 24px; color: #FFFFFF; }
 .net-sub.s3 { left: 105px; top: 55px; }
 .net-sub.s4 { left: 105px; top: 73px; }
-.net-sub.s5 { left: 279px; top: 55px; }
-.net-sub.s6 { left: 279px; top: 73px; }
-.net-val { position: absolute; font-size: 12px; }
-.net-val.v1 { left: 137px; top: 55px; color: #0BB973; }
-.net-val.v2 { left: 136px; top: 73px; color: #9C9C9C; }
-.net-val.v3 { left: 311px; top: 55px; color: #0BB973; }
-.net-val.v4 { left: 311px; top: 73px; color: #9C9C9C; }
+.net-sub.s5 { left: calc(50% + 55px); top: 55px; }
+.net-sub.s6 { left: calc(50% + 55px); top: 73px; }
+.net-val { position: absolute; font-size: 12px; color: #0BB973; }
+.net-val.v1 { left: 137px; top: 55px; }
+.net-val.v2 { left: 137px; top: 73px; color: #9C9C9C; }
+.net-val.v3 { left: calc(50% + 87px); top: 55px; }
+.net-val.v4 { left: calc(50% + 87px); top: 73px; color: #9C9C9C; }
 
+/* 计时/停止加速 160x50（官方 accel_stop_js 30,330；「启动游戏」移除后上移到 30,270 占位） */
 .accel-btn {
   position: absolute; left: 30px;
   width: 160px; height: 50px;
-  border-radius: 8px;
-  font-size: 16px;
-  text-align: left;
-  white-space: nowrap;
-}
-.btn-start {
-  top: 270px; padding-left: 53px;
-  color: #FFFFFF; font-weight: 700;
-  background: linear-gradient(90deg, #FE5451, #FD7453);
   border-radius: 4px;
+  font-size: 16px;
+  white-space: nowrap;
+  transition: background .16s, border-color .16s;
 }
-.btn-start:hover { background: linear-gradient(90deg, #FF7270, #FF7E5F); }
-.btn-stop {
-  top: 330px; padding-left: 59px;
-  background: #2A2B30; color: #E4E4E4;
-  border: 1px solid #505155;
-}
+.btn-stop { top: 270px; padding-left: 59px; text-align: left;
+            background: #2A2B30; color: #E4E4E4; border: 1px solid #505155; }
 .btn-stop:hover { border-color: #898989; }
-.btn-stop:disabled { opacity: .55; cursor: default; }
+.btn-stop:disabled { opacity: .6; cursor: default; }
 .bolt-ico {
-  position: absolute; left: 37px; top: 18px;
-  width: 20px; height: 20px;
-  background: url(/assets/speed_bolt.png) 0 0 / 300% 100% no-repeat;
-  opacity: .8;
+  position: absolute; left: 37px; top: 17px;
+  width: 16px; height: 16px;
+  background: url(/assets/accel_stop.png) 0 0 / 300% 100% no-repeat;
 }
 
-/* delayChart pos="30,424,-30,-60" padding_left=34 → 内容区 64,432 604x175 */
+/* 延迟图 official delayChart 30,424,-30,-60 + padding_left 34 / top 8 / bottom 8：
+   柱 13px、间距 4px（pitch 17）、直角、无坐标轴。左 30 / 右 30 随面板拉伸，
+   柱数由 app.js 按容器实际宽度算（698 面板 35 根 → 938 面板 49 根） */
 .chart-bars {
-  position: absolute; left: 64px; top: 432px;
-  width: 604px; height: 175px;
+  position: absolute; left: 30px; top: 424px; right: 30px; bottom: 60px;
+  padding: 8px 0 8px 34px;
+  box-sizing: border-box;
   display: flex; align-items: flex-end; gap: 4px;
+  overflow: hidden;
 }
 .chart-bars .bar {
-  flex: 1 1 0;
-  min-height: 4px;
-  border-radius: 2px 2px 0 0;
-  background: #929292;
-  transition: height .4s ease;
+  flex: none; width: 13px; height: 0;
+  background: #3B3B41;                     /* 未加速时的静态装饰波形 chart_line_color */
+  transition: height .3s ease, background .3s ease;
 }
-.chart-bars.idle .bar { background: #3B3B41; }
+/* 有数据的柱子由 app.js 按延迟分档刷色：
+   ≤60ms nethelper_dlg_delay_chart_green #0BB973 / ≤100ms yellow #FF7B00 / >100ms red #FF2929
+   （原端就是这么分色的，不是统一的 #929292 灰） */
+
+/* 底部两枚小按钮：原端 267,629 / 352,629 是居中于 698 面板的，面板变宽后改为水平居中 */
+.accel-foot-btn {
+  position: absolute; top: 629px;
+  width: 80px; height: 26px;
+  border-radius: 4px;
+  border: 1px solid #3A3B41;
+  font-size: 12px; color: #9C9C9C;
+}
+.accel-foot-btn:hover { color: #D3D3D4; border-color: #55565E; }
+.accel-foot-btn.fb1 { left: calc(50% - 82.5px); }
+.accel-foot-btn.fb2 { left: calc(50% + 2.5px); }
+
+/* 右侧「加速工具 / 游戏攻略」栏：内容来自官方服务端下发，OpenWrt 插件里无意义，
+   已按需求整块移除（官方 728,15 210x675 的占位也不保留） */
+
+/* ==================== 设备视图（自建页） ==================== */
+.page-devices { padding: 24px 26px 0; overflow-y: auto; }
+/* 滚动条与游戏库 .lib-grid 统一：8px 圆角滑块 + 透明轨道。
+   不加这段时这里走的是系统默认滚动条，深色底上是一根亮灰色的宽条。
+   注意：不能加 scrollbar-width / scrollbar-color，Chromium 见到标准属性
+   就会丢弃 ::-webkit-scrollbar，反而退回带箭头的系统经典样式。 */
+.page-devices::-webkit-scrollbar { width: 8px; }
+.page-devices::-webkit-scrollbar-thumb { background: #3A3B41; border-radius: 4px; }
+.page-devices::-webkit-scrollbar-track { background: transparent; }
+.btn {
+  padding: 6px 14px; border-radius: 4px;
+  font-size: 12px; color: #D3D3D4;
+  background: #2A2B30; border: 1px solid #3A3B41;
+}
+.btn:hover { background: #36373D; color: #FFFFFF; }
+.btn-sm { height: 28px; }
 
 /* ===================== 弹窗通用 ===================== */
 .overlay {
-  position: absolute; left: 0; top: 0;
-  width: 1258px; height: 840px;
+  position: fixed;
+  inset: 0;
   background: rgba(0,0,0,.5);
   display: flex; align-items: center; justify-content: center;
   z-index: 60;
+  padding: 16px;
 }
 .dlg {
   position: relative;
@@ -547,39 +776,110 @@ img { -webkit-user-drag: none; user-select: none; }
   border-radius: 6px;
   box-shadow: 0 18px 50px rgba(0,0,0,.55);
   overflow: hidden;
+  max-width: 100%;
+  max-height: 100%;
 }
-.dlg-title { position: absolute; left: 16px; top: 11px; font-size: 14px; color: #A5A5A5; }
+.dlg-title { position: absolute; left: 16px; top: 11px; font-size: 14px; color: #A5A5A5; z-index: 1; }
+/* 官方弹窗底色 syssetting_dlg_bkg_color / area_node_dlg_bkg_color = #212226，
+   外描边 area_node_dlg_border_color = #383944（strokeSize 2、圆角 6） */
+.node-dlg, .settings-dlg, .user-dlg {
+  background: #212226;
+  border: 1px solid #383944;
+}
+/* 节点弹窗：普通区服 / 独享IP区服 切换（与官方客户端左上角一致） */
+.node-line-select {
+  position: absolute; left: 110px; top: 8px;
+  height: 28px; padding: 0 8px;
+  font-size: 12px; color: #D3D3D4;
+  background: #1F1F21;
+  border: 1px solid #3A3A3C; border-radius: 4px;
+  outline: none; cursor: pointer;
+  color-scheme: dark;
+}
+.node-line-select:hover { border-color: #FF5E5B; }
+/* 弹窗右上角图标按钮：官方 node_reload_btn / btn_close 均为 16x16
+   （pos=-53,13 / -26,13，dlg 宽 724 → 右侧留 37 / 10） */
 .dlg-ico {
   position: absolute; top: 13px;
   width: 16px; height: 16px;
   background-repeat: no-repeat;
-  background-position: 0 0;
+  background-position: 0 50%;
   background-size: 300% 100%;
-  opacity: .8;
+  opacity: .9;
+  z-index: 2;
 }
 .dlg-ico:hover { opacity: 1; }
-.ico-reload { right: 53px; background-image: url(/assets/node_reload.png); }
-.ico-dlgclose { right: 26px; background-image: url(/assets/node_close.png); }
+.ico-reload { right: 37px; background-image: url(/assets/node_reload.png); }
+.ico-dlgclose { right: 10px; background-image: url(/assets/node_close.png); }
+/* 设置/账号弹窗的关闭按钮官方是 14x14 @ -30,15 */
+.settings-dlg .ico-dlgclose,
+.user-dlg .ico-dlgclose {
+  top: 15px; right: 16px;
+  width: 14px; height: 14px;
+  background-image: url(/assets/syssetting_close.png);
+}
 .dlg-hr { position: absolute; left: 1px; top: 40px; width: calc(100% - 2px); height: 1px; background: rgba(255,255,255,.07); }
 
+/* ===================== 通用确认弹窗（官方 common_box） =====================
+   「切换加速可能导致在运行游戏掉线」「停止加速可能导致游戏断连掉线」——
+   这两句原端都放在 common_box 里，确认后才动作。样式对齐 node/settings 弹窗底色。 */
+.confirm-dlg {
+  width: min(420px, 100%);
+  background: #212226;
+  border: 1px solid #383944;
+}
+.cd-title {
+  display: block;
+  padding: 24px 24px 0;
+  font-size: 15px; line-height: 22px;
+  color: #F2F2F2;
+}
+.cd-content {
+  padding: 10px 24px 0;
+  font-size: 13px; line-height: 20px;
+  color: #9A9AA0;
+  word-break: break-word;
+}
+.cd-btns {
+  display: flex; justify-content: flex-end; gap: 10px;
+  padding: 22px 24px 24px;
+}
+.cd-btn {
+  min-width: 84px; height: 32px; padding: 0 16px;
+  border-radius: 4px;
+  font-size: 13px;
+  color: #D3D3D4;
+  background: #2A2B30;
+  border: 1px solid #505155;
+  cursor: pointer;
+}
+.cd-btn:hover { border-color: #898989; color: #FFFFFF; }
+.cd-btn.primary {
+  color: #FFFFFF;
+  border-color: transparent;
+  background: linear-gradient(90deg, #FE5451, #FD7453);
+}
+.cd-btn.primary:hover { background: linear-gradient(90deg, #FF7270, #FF7E5F); }
+
 /* ===================== 登录弹窗 755x425 ===================== */
-.login-dlg { width: 755px; height: 425px; }
-.login-art { position: absolute; left: 0; top: 0; width: 414px; height: 425px; object-fit: cover; }
-.login-panel { position: absolute; left: 414px; top: 0; width: 341px; height: 425px; }
+.login-dlg { width: min(755px, 100%); height: min(425px, 100%); }
+.login-art { position: absolute; left: 0; top: 0; width: 55%; height: 100%; object-fit: cover; }
+.login-panel { position: absolute; right: 0; top: 0; width: 45%; height: 100%; }
 .login-close {
   position: absolute; right: 30px; top: 15px;
-  width: 14px; height: 14px;
-  background: url(/assets/login_close.png) 0 0 / 300% 100% no-repeat;
+  width: 20px; height: 20px;
+  background: url(/assets/login_close.png) 50% 50% / 300% 100% no-repeat;
   opacity: .7;
+  z-index: 1;
 }
 .login-close:hover { opacity: 1; }
 .login-title {
   position: absolute; left: 0; top: 52px;
-  width: 341px;
+  width: 100%;
   font-size: 20px; font-weight: 700; color: #FFFFFF;
   text-align: center; line-height: 24px;
 }
-.login-body { position: absolute; left: 0; top: 0; width: 341px; height: 425px; }
+.login-body { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
 
 .lg-input {
   position: absolute;
@@ -588,33 +888,36 @@ img { -webkit-user-drag: none; user-select: none; }
   background: #28292E;
   border: 1px solid transparent;
   padding: 0 16px;
-  font-size: 12px; color: #FFFFFF;
+  font-size: 13px; color: #FFFFFF;
   transition: border-color .16s;
 }
 .lg-input::placeholder { color: #7A7B81; }
 .lg-input:focus { border-color: #4C4D55; }
-.lg-phone { left: 33px; top: 115px; width: 276px; }
-/* 验证码框整体 276x44，内文区右缩 91（marginEdit 0,0,91,0），竖线/发送按钮落在框内 */
-.lg-code { left: 33px; top: 174px; width: 276px; padding-right: 92px; }
-.lg-divider { position: absolute; left: 219px; top: 188px; width: 1px; height: 16px; background: #7E7E7E; }
+.lg-phone { left: 10%; top: 115px; width: 81%; }
+/* 验证码框内文区右缩 91，竖线/发送按钮落在框内 */
+.lg-code { left: 10%; top: 174px; width: 81%; padding-right: 92px; }
+.lg-divider { position: absolute; left: calc(81% - 57px); top: 188px; width: 1px; height: 16px; background: #7E7E7E; }
 .send-code {
-  position: absolute; left: 234px; top: 188px;
+  position: absolute; left: calc(81% - 42px); top: 188px;
   width: 60px; height: 15px; line-height: 15px;
   font-size: 12px; color: #C8C8C8; text-align: center;
 }
 .send-code:hover { color: #FFFFFF; }
 .send-code:disabled { color: #6E6F75; cursor: default; }
+/* 倒计时中（60s → 0s）：保持可读的浅灰，且不再有 hover 反馈 */
+.send-code.counting:hover { color: #9DA0A6; }
+.send-code.counting { color: #9DA0A6; }
 
 .login-error {
-  position: absolute; left: 33px; top: 224px;
-  width: 276px;
+  position: absolute; left: 10%; top: 224px;
+  width: 81%;
   font-size: 12px; color: #9C9C9C;
 }
 .login-error.bad { color: #FF3D3D; }
 
 .lg-submit {
-  position: absolute; left: 33px; top: 253px;
-  width: 276px; height: 44px;
+  position: absolute; left: 10%; top: 253px;
+  width: 81%; height: 44px;
   border-radius: 4px;
   background: linear-gradient(90deg, #FE5451, #FD7453);
   color: #FFFFFF; font-size: 14px;
@@ -623,70 +926,58 @@ img { -webkit-user-drag: none; user-select: none; }
 .lg-submit:disabled { opacity: .6; cursor: default; }
 
 .wechat-entry {
-  position: absolute; left: 150px; top: 322px;
+  position: absolute; left: 44%; top: 322px;
   width: 42px; height: 42px;
-  background: url(/assets/login_wechat.png) 0 0 / 300% 100% no-repeat;
+  background: url(/assets/login_wechat.png) 50% 50% / 300% 100% no-repeat;
 }
 .recommend-badge {
-  position: absolute; left: 180px; top: 316px;
+  position: absolute; left: calc(44% + 30px); top: 316px;
   width: 31px; height: 19px;
   background: url(/assets/login_recommend.png) 0 0 / 100% 100% no-repeat;
 }
 .recommend-badge em { position: absolute; left: 6px; top: 2px; font-size: 11px; font-style: normal; color: #FFFFFF; }
 
 .agree {
-  position: absolute; left: 36px; top: 394px;
+  position: absolute; left: 10.5%; top: 394px;
   font-size: 12px; color: #666666; white-space: nowrap;
 }
 .agree a { color: #9C9C9C; text-decoration: none; }
 .agree a:hover { color: #EDEDED; }
 
-/* 扫码面板 */
-.qr-wrap { position: absolute; left: 61px; top: 101px; width: 220px; height: 220px; }
-.qr-box { position: absolute; left: 0; top: 0; width: 220px; height: 220px; background: #2A2A2A; cursor: pointer; }
-.qr-box img#qrImage { position: absolute; left: 0; top: 0; width: 220px; height: 220px; display: none; }
-.qr-box.ready img#qrImage { display: block; }
-.qr-box.ready .qr-loading { display: none; }
-/* 原素材为 3840x120 的 32 帧雪碧图，原客户端只显示首帧，这里直接裁成单帧 120x120 */
-.qr-loading {
-  position: absolute; left: 80px; top: 80px;
-  width: 120px; height: 120px;
-  object-fit: none; object-position: 0 0;
-  transform: scale(.5); transform-origin: 0 0;
-  opacity: .85;
+/* 微信登录面板：官方 login_wechat_wnd —— 二维码 61,101 220x220（居中）、
+   一行提示「微信扫码关注 “AK加速器” 快速登录」（y=336）、手机号按钮 156,375 */
+.qr-code {
+  position: absolute; left: 61px; top: 101px;
+  width: 220px; height: 220px;
+  border-radius: 4px;
+  background: #232427;
 }
-.qr-hint {
-  position: absolute; left: 0; top: 102px;
-  width: 220px;
-  font-size: 12px; color: #9C9C9C;
-  text-align: center;
-  pointer-events: none;
+/* 二维码本体由官方客户端动态生成，这里用定位角标示意占位，避免出现纯色空框 */
+.qr-code::before {
+  content: "";
+  position: absolute; left: 50%; top: 50%;
+  width: 96px; height: 96px; margin: -48px 0 0 -48px;
+  opacity: .55;
+  background:
+    linear-gradient(#3A3B41, #3A3B41) 0 0 / 26px 26px no-repeat,
+    linear-gradient(#3A3B41, #3A3B41) 100% 0 / 26px 26px no-repeat,
+    linear-gradient(#3A3B41, #3A3B41) 0 100% / 26px 26px no-repeat,
+    linear-gradient(#3A3B41, #3A3B41) 100% 100% / 26px 26px no-repeat;
 }
-
-.qr-mask { position: absolute; left: 0; top: 0; width: 220px; height: 220px; background: rgba(0,0,0,.88); z-index: 2; }
-.qr-refresh {
-  position: absolute; left: 86px; top: 69px;
-  width: 48px; height: 48px;
-  background: url(/assets/qr_refresh.png) 0 0 / 300% 100% no-repeat;
+.qr-tip {
+  position: absolute; left: 0; top: 336px; width: 100%;
+  font-size: 12px; color: #9C9C9C; text-align: center;
 }
-.qr-expired { position: absolute; left: 62px; top: 127px; font-size: 16px; color: #FFFFFF; }
-
-.qr-success { position: absolute; left: 88px; top: 88px; width: 44px; height: 44px; z-index: 3; }
-
-.qr-tips { position: absolute; left: 0; top: 336px; width: 341px; height: 16px; }
-.qr-tips span { position: absolute; font-size: 12px; color: #9C9C9C; }
-.qr-tips span:first-child { left: 73px; }
-.qr-tips b { position: absolute; left: 152px; font-size: 12px; color: #FFFFFF; font-weight: 400; }
-.qr-tips span:last-child { left: 221px; }
+.qr-tip b { font-weight: 400; color: #C8C8C8; }
 
 .qr-phone-btn {
   position: absolute; left: 156px; top: 375px;
   width: 30px; height: 30px;
-  background: url(/assets/login_phone.png) 0 0 / 300% 100% no-repeat;
+  background: url(/assets/login_phone.png) 50% 50% / 300% 100% no-repeat;
 }
 
 /* ===================== 区服 / 节点弹窗 724x425 ===================== */
-.node-dlg { width: 724px; height: 425px; }
+.node-dlg { width: min(724px, 100%); height: min(425px, 100%); }
 
 .area-col { position: absolute; left: 0; top: 41px; width: 172px; height: 303px; }
 .col-tip { position: absolute; left: 25px; top: 15px; font-size: 14px; color: #A5A5A5; }
@@ -713,7 +1004,7 @@ img { -webkit-user-drag: none; user-select: none; }
 
 .col-line { position: absolute; left: 172px; top: 50px; width: 1px; height: 283px; background: rgba(255,255,255,.07); }
 
-.node-col { position: absolute; left: 173px; top: 41px; width: 551px; height: 303px; }
+.node-col { position: absolute; left: 173px; top: 41px; right: 0; bottom: 81px; }
 .nc-tip { left: 15px; top: 15px; }
 .recent-btn {
   position: absolute; left: 254px; top: 16px;
@@ -721,7 +1012,7 @@ img { -webkit-user-drag: none; user-select: none; }
 }
 .recent-btn:hover { color: #FFFFFF; }
 .node-search {
-  position: absolute; left: 337px; top: 9px;
+  position: absolute; right: 14px; top: 9px;
   width: 180px; height: 26px;
   border-radius: 4px; background: #28292E;
 }
@@ -736,8 +1027,9 @@ img { -webkit-user-drag: none; user-select: none; }
 
 .node-table {
   position: absolute; left: 15px; top: 51px;
-  width: 502px; height: 293px;
+  right: 14px; bottom: 0;
   display: flex; flex-direction: column;
+  min-height: 0;
 }
 .node-head-row {
   flex: 0 0 38px;
@@ -751,12 +1043,22 @@ img { -webkit-user-drag: none; user-select: none; }
 .node-head-row .h2 { width: 85px; }
 .node-head-row .h3 { width: 63px; }
 .node-head-row .h4 { width: 87px; }
-.node-head-row .h5 { width: 58px; }
+.node-head-row .h5 { width: 90px; }
 
-.node-rows { flex: 1 1 auto; overflow-y: auto; padding-top: 4px; }
+.node-rows { flex: 1 1 auto; overflow-y: auto; padding-top: 4px; min-height: 0; }
 .node-rows::-webkit-scrollbar { width: 4px; }
 .node-rows::-webkit-scrollbar-thumb { background: #3A3B41; border-radius: 2px; }
 .node-rows .empty { padding: 20px; }
+
+/* 全区服节点列：官方原样文案提示（原端截图证据），居中灰字 */
+.allserver-tip {
+  padding: 26px 20px;
+  font-size: 12px;
+  line-height: 2;
+  color: #6E6F75;
+  text-align: center;
+  white-space: normal;
+}
 
 .node-row {
   position: relative;
@@ -767,7 +1069,7 @@ img { -webkit-user-drag: none; user-select: none; }
 }
 .node-row:hover { background: #2E2F34; }
 .node-row.active { background: #36373D; }
-.node-row .c1 { width: 177px; padding-left: 32px; display: flex; align-items: center; }
+.node-row .c1 { width: 177px; padding-left: 32px; display: flex; align-items: center; min-width: 0; }
 .node-exip {
   flex: 0 0 14px;
   width: 14px; height: 12px; margin-right: 5px;
@@ -777,21 +1079,45 @@ img { -webkit-user-drag: none; user-select: none; }
   font-style: normal; font-size: 12px; color: #D3D3D4;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.node-row .c2 { width: 85px; padding-left: 12px; display: flex; align-items: center; gap: 1px; }
+/* 延迟列：图标 24x24 @12,2 + 数值 @37,11（col2 宽 85）
+   丢包列：文本盒 22,0 41x38 居中（col3 宽 63）
+   状态列：@31,12；加速模式列：文本盒 0..68 居中（col5 宽 90） */
+.node-row .c2 { position: relative; width: 85px; height: 38px; flex: none; }
 .node-delay-ico {
-  flex: 0 0 24px;
+  position: absolute; left: 12px; top: 2px;
   width: 24px; height: 24px;
   background: url(/assets/node_delay.png) 0 0 / 300% 100% no-repeat;
 }
-.node-row .c2 em { font-style: normal; font-size: 12px; color: #D3D3D4; }
-.node-row .c3 { width: 63px; text-align: center; font-size: 12px; color: #D3D3D4; }
-.node-row .c4 { width: 87px; padding-left: 31px; font-size: 12px; color: #9C9C9C; }
+.node-delay-ico.d-good { background-position: 0 50%; }
+.node-delay-ico.d-mid { background-position: 50% 50%; }
+.node-delay-ico.d-bad { background-position: 100% 50%; }
+/* 官方配色 area_node_delay_green/yellow/red_color */
+.node-row .c2 em.d-good { color: #00B828; }
+.node-row .c2 em.d-mid { color: #D9760C; }
+.node-row .c2 em.d-bad { color: #DE1919; }
+.node-row .c2 em {
+  position: absolute; left: 37px; top: 8px;
+  font-style: normal; font-size: 12px; line-height: 16px;
+  color: #D3D3D4;
+}
+.node-row .c3 {
+  width: 63px; flex: none;
+  padding-left: 22px;
+  text-align: center;
+  font-size: 12px; color: #D3D3D4;
+}
+.node-row .c4 { width: 87px; flex: none; padding-left: 31px; font-size: 12px; color: #9C9C9C; }
 .node-row .c4.on { color: #00B828; }
-.node-row .c5 { width: 90px; font-size: 12px; color: #9C9C9C; text-align: center; }
+.node-row .c4.busy { color: #D9760C; }
+.node-row .c5 {
+  width: 90px; flex: none;
+  padding-right: 22px;
+  font-size: 12px; color: #9C9C9C; text-align: center;
+}
 
 .node-foot {
-  position: absolute; left: 0; top: 344px;
-  width: 724px; height: 81px;
+  position: absolute; left: 0; right: 0; bottom: 0;
+  height: 81px;
   background: #2A2B30;
 }
 .foot-logo {
@@ -800,11 +1126,11 @@ img { -webkit-user-drag: none; user-select: none; }
   border-radius: 6px;
   background: url(/assets/node_logo.png) 0 0 / 100% 100% no-repeat;
 }
-.foot-names { position: absolute; left: 77px; top: 30px; display: flex; align-items: baseline; gap: 9px; }
+.foot-names { position: absolute; left: 77px; top: 30px; right: 180px; display: flex; align-items: baseline; gap: 9px; min-width: 0; }
 .foot-game { font-size: 14px; color: #AAAAAA; }
-.foot-node { font-size: 14px; color: #D8D8D8; }
+.foot-node { font-size: 14px; color: #D8D8D8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .node-foot .quick-btn {
-  position: absolute; left: 543px; top: 20px;
+  position: absolute; right: 21px; top: 20px;
   width: 160px; height: 40px;
   border-radius: 6px;
   background: linear-gradient(90deg, #FE5451, #FD7453);
@@ -812,45 +1138,52 @@ img { -webkit-user-drag: none; user-select: none; }
 }
 .node-foot .quick-btn:hover { background: linear-gradient(90deg, #FF7270, #FF7E5F); }
 
-/* ===================== 设置弹窗 ===================== */
-.settings-dlg { width: 560px; height: 560px; }
-.settings-body {
-  position: absolute; left: 0; top: 41px; right: 0; bottom: 81px;
-  padding: 0 20px;
+/* ===================== 系统设置弹窗 766x482 ===================== */
+.settings-dlg { width: min(766px, 100%); height: min(482px, 100%); }
+.settings-dlg .dlg-hr { top: 49px; }
+
+.ss-tabs { position: absolute; left: 26px; top: 80px; }
+.ss-tab {
+  display: block; width: 100px; height: 36px; margin-bottom: 15px;
+  border-radius: 6px;
+  font-size: 12px; color: #A5A5A5;
 }
-.settings-body .col-tip { position: static; margin: 10px 0 10px; line-height: 1.5; }
-.settings-body textarea {
-  width: 100%; height: calc(100% - 90px);
-  background: #28292E; border-radius: 6px;
-  border: 0; padding: 12px;
-  font: 12px/1.65 Consolas, "Courier New", monospace;
-  color: #D3D3D4; resize: none;
+.ss-tab:hover { background: #383940; }
+.ss-tab.active { background: #3C3D43; color: #FFFFFF; }
+
+.ss-vline {
+  position: absolute; left: 151px; top: 80px;
+  width: 1px; height: 373px;
+  background: rgba(255,255,255,.07);
 }
-.settings-foot {
-  position: absolute; left: 0; bottom: 0;
-  width: 560px; height: 81px;
-  background: #2A2B30;
+
+.ss-scroll {
+  position: absolute; left: 196px; top: 80px;
+  width: 560px; height: 365px;
+  overflow-y: auto;
 }
-.settings-foot .sf-btn {
-  position: absolute; top: 26px;
-  height: 30px; padding: 0 18px;
-  border-radius: 4px;
-  background: #36373D; color: #9C9C9C;
-  font-size: 12px;
+.ss-scroll::-webkit-scrollbar { width: 8px; }
+.ss-scroll::-webkit-scrollbar-thumb { background: #3A3B41; border-radius: 4px; }
+.ss-inner { position: relative; width: 560px; height: 365px; }
+
+/* 版本信息行：只读键值，不对应任何可配置项（OpenWrt 插件里原端开关无实际作用） */
+.ss-kv {
+  position: absolute; left: 1px;
+  display: flex; align-items: center;
+  height: 30px;
+  font-size: 14px;
 }
-.settings-foot .sf-btn:hover { background: #41424A; color: #D8D8D8; }
-.settings-foot .sf-btn.primary {
-  right: 20px;
-  background: linear-gradient(90deg, #FE5451, #FD7453);
-  color: #FFFFFF;
-}
-.settings-foot .sf-btn.primary:hover { background: linear-gradient(90deg, #FF7270, #FF7E5F); }
-.settings-foot .sf-btn#btnConfigLoad { left: 20px; }
-.settings-foot .sf-btn.logout-btn { left: 50%; transform: translateX(-50%); }
+.ss-kv span { width: 96px; color: #767676; }
+.ss-kv b { font-weight: 400; color: #D3D3D4; }
+
+.ss-group { position: absolute; left: 1px; font-size: 14px; color: #C8C8C8; }
+.ss-tip { position: absolute; left: 30px; font-size: 12px; color: #8A8B90; white-space: nowrap; }
+
+/* 原端的勾选/下拉/单选项在 OpenWrt 插件里无实际作用，已整体移除（只留版本信息） */
 
 /* ===================== Toast ===================== */
 .toast {
-  position: absolute; left: 50%; bottom: 48px;
+  position: fixed; left: 50%; bottom: 48px;
   transform: translate(-50%, 10px);
   padding: 10px 18px;
   border-radius: 6px;
@@ -860,9 +1193,331 @@ img { -webkit-user-drag: none; user-select: none; }
   opacity: 0; pointer-events: none;
   transition: opacity .2s, transform .2s;
   z-index: 90;
-  max-width: 560px;
+  max-width: min(560px, calc(100vw - 32px));
   text-align: center;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast.bad { background: rgba(138,38,36,.97); }
 .toast.ok { background: rgba(24,104,58,.97); }
+
+/* ===================== 平板 / 窄窗口（≤1024px） ===================== */
+
+/* ==================== 设备视图（内网设备：手动标记 + 精准加速） ====================
+   OpenWrt 端没有"游戏进程"可识别，加速的对象是设备本身：
+   设备页负责给设备命名/标类型，加速页那一行负责指定"这台设备"。 */
+
+.dev-head { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; }
+.dev-tip { flex: 1; margin: 0; font-size: 13px; color: var(--text-dim, #8a8f99); }
+
+.dev-list { display: flex; flex-direction: column; gap: 10px; padding-bottom: 6px; }
+.dev-card {
+  display: flex; align-items: center; gap: 14px;
+  padding: 12px 16px; border-radius: 10px;
+  background: #212226; border: 1px solid #34353B;
+}
+.dev-card.is-running { border-color: #2E6B4A; background: #1D2622; }
+.dev-icon {
+  flex: none; width: 38px; height: 38px; line-height: 38px;
+  text-align: center; font-size: 22px;
+  border-radius: 8px; background: #2A2B30;
+}
+.dev-info { flex: 1; min-width: 0; }
+.dev-name {
+  display: flex; align-items: center; gap: 6px;
+  margin: 0 0 3px; font-size: 14px; font-weight: 600; color: var(--text, #eee);
+}
+.dev-title { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-name-edit {
+  width: 180px; height: 22px; padding: 0 6px;
+  font-size: 13px; color: #FFFFFF;
+  background: #1B1C20; border: 1px solid #FF5E5B; border-radius: 4px;
+  outline: none;
+}
+.dev-tag {
+  flex: none;
+  font-size: 11px; font-weight: 500; padding: 1px 8px;
+  border-radius: 999px; background: var(--accent-bg, #4f8cff2a); color: var(--accent, #6ea3ff);
+}
+.dev-tag-manual { background: #FF7B0022; color: #FF9F4D; }
+.dev-tag-run { background: #0BB97326; color: #3ED598; }
+/* 本机 / 虚拟机：加速目标常常就是这两种，标出来用户才敢选 */
+.dev-tag-local { background: #FE545126; color: #FF8A88; }
+.dev-tag-vm { background: #8A7BFF22; color: #A99CFF; }
+/* 重命名：官方没有这个入口，做成很轻的小图标，hover 才明显，不抢视觉 */
+.dev-rename {
+  flex: none; width: 20px; height: 18px;
+  font-size: 13px; color: #9A9BA1; line-height: 18px;
+  opacity: .55;
+}
+.dev-card:hover .dev-rename { opacity: 1; }
+.dev-rename:hover { color: #FF7B00; }
+.dev-meta { margin: 0 0 2px; font-size: 12px; color: var(--text-dim, #8a8f99); }
+.dev-domains { margin: 0; font-size: 12px; color: var(--text-dim, #8a8f99); }
+.dev-dim { opacity: .6; }
+
+.dev-ops { flex: none; display: flex; align-items: center; gap: 10px; }
+/* 类型下拉：与节点弹窗的线路选择同款，明确"这里可以手动改" */
+.dev-kind {
+  height: 28px; padding: 0 6px;
+  font-size: 12px; color: #D3D3D4;
+  background: #1F1F21; border: 1px solid #3A3A3C; border-radius: 4px;
+  outline: none; cursor: pointer; color-scheme: dark;
+}
+.dev-kind:hover { border-color: #FF5E5B; }
+.dev-speed { flex: none; }
+
+.dev-help { margin: 14px 0 0; }
+.dev-link {
+  padding: 0; font-size: 12px; color: #6E6F75;
+  text-decoration: underline; text-underline-offset: 3px;
+}
+.dev-link:hover { color: #9A9BA1; }
+.dev-help-box {
+  margin-top: 10px; padding: 12px 14px;
+  border-radius: 8px; background: #1D1E22; border: 1px solid #303137;
+  font-size: 12px; color: #9A9BA1; line-height: 1.9;
+}
+.dev-help-box p { margin: 0; }
+.dev-help-box b { color: #C9C9CB; font-weight: 600; }
+
+/* 加速页「加速设备」行：gdate(107) 与按钮组(349) 之间的空档，自建 */
+.gdevice {
+  position: absolute; left: 0; top: 137px;
+  height: 20px; line-height: 20px;
+  font-size: 13px; color: #B9B9B9;
+}
+.gdevice em { font-style: normal; color: #FFFFFF; margin-right: 8px; }
+.gdevice.is-empty em { color: #FF7B00; }
+.gdevice-ico {
+  display: inline-block; vertical-align: -2px;
+  width: 14px; height: 14px; margin-right: 6px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='1.6' y='3.2' width='12.8' height='8.6' rx='1.6' fill='none' stroke='%239A9BA1' stroke-width='1.2'/%3E%3Cpath d='M6 14h4' stroke='%239A9BA1' stroke-width='1.2' stroke-linecap='round'/%3E%3C/svg%3E") 0 0 / 100% 100% no-repeat;
+}
+.gdevice-btn {
+  height: 20px; padding: 0 8px; margin-left: 2px;
+  font-size: 11px; color: #C9C9CB;
+  background: #2A2B30; border: 1px solid #3A3B41; border-radius: 3px;
+}
+.gdevice-btn:hover { border-color: #898989; color: #FFFFFF; }
+
+/* 数据面标识（官方没有这个元素，放在「启动游戏」移除后的空位 30,332）：
+   TUN = 设备整机 TCP+UDP 都在隧道里；「仅 TCP」= 回落 REDIRECT，
+   主机联机不会被加速。这是"开了加速还是卡"最容易被误判的地方，必须写在界面上。 */
+/* 只能占左栏宽度：文案长起来会压到右边的链路卡片上 */
+.accel-plane {
+  position: absolute; left: 30px; top: 332px;
+  display: none; align-items: flex-start;
+  width: 160px; line-height: 15px;
+  font-size: 12px; font-weight: 400; color: #8A8B91;
+}
+.accel-plane.on { display: flex; }
+.accel-plane::before {
+  content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%;
+  margin: 5px 7px 0 0; background: #4FBF7B;
+}
+.accel-plane.warn { color: #D8A15C; }
+.accel-plane.warn::before { background: #FF9F43; }
+
+.page-game:not(.has-game) .gdevice { display: none; }
+
+/* 加速详情页链路图首段：主机用「手柄」图标替代官方那张电脑图
+   （原端是 PC 客户端，只有电脑场景；这里按设备类型换图，位置尺寸不变） */
+.net-host {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cpath d='M11 21c0-4.6 2.2-8 4.6-8h16.8C34.8 13 37 16.4 37 21l1.4 10.2c.2 2.2-1 3.8-2.4 3.8-1.6 0-2.3-1.2-2.6-2.4l-1.2-4.6H15.8l-1.2 4.6c-.3 1.2-1 2.4-2.6 2.4-1.4 0-2.6-1.6-2.4-3.8z' fill='none' stroke='%23D0D0D2' stroke-width='2.4' stroke-linejoin='round'/%3E%3Ccircle cx='18.4' cy='20.6' r='1.9' fill='%23D0D0D2'/%3E%3Ccircle cx='29.6' cy='20.6' r='1.9' fill='%23D0D0D2'/%3E%3C/svg%3E");
+}
+
+/* 选择加速设备弹窗 */
+.dev-dlg { width: 460px; background: #212226; border: 1px solid #383944; }
+.dev-pick-tip { margin: 54px 16px 8px; font-size: 12px; color: #7C7D85; }
+.dev-pick {
+  max-height: 320px; overflow-y: auto;
+  padding: 0 12px 8px; display: flex; flex-direction: column; gap: 6px;
+}
+/* 滚动条与游戏库 .lib-grid 统一：8px 圆角滑块 + 透明轨道。
+   注意：这里不能写 scrollbar-width / scrollbar-color —— Chromium 一旦看到
+   标准属性就会忽略 ::-webkit-scrollbar，退回带箭头按钮的系统经典滚动条。 */
+.dev-pick::-webkit-scrollbar { width: 8px; }
+.dev-pick::-webkit-scrollbar-thumb { background: #3A3B41; border-radius: 4px; }
+.dev-pick::-webkit-scrollbar-track { background: transparent; }
+.dev-pick-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 12px; border-radius: 8px;
+  background: #26272C; border: 1px solid #303137; cursor: pointer;
+}
+.dev-pick-row:hover { border-color: #FF5E5B; }
+.dev-pick-row.active { border-color: #2E6B4A; background: #1D2622; }
+.dpr-ico { flex: none; width: 24px; text-align: center; font-size: 18px; }
+.dpr-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dpr-main b { font-size: 13px; font-weight: 600; color: #EDEDEE; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dpr-main em { font-style: normal; font-size: 11px; color: #7C7D85; }
+.dpr-on { flex: none; font-size: 11px; color: #3ED598; }
+.dev-pick-foot { display: flex; gap: 10px; justify-content: flex-end; padding: 10px 16px 14px; }
+
+/* ==================== 用户面板（官方 DLG_SYS_SETTING 的「账号设置」页，坐标照抄） ==================== */
+/* 弹窗 620x538：标题栏 49 + 顶部留白 31 + 内容 402 + 底部退出条 56。
+   官方账号页 caption 从 (152,80) 起算——不在分割线（49）下方紧接着排，
+   40/49 那 31px 的留白正是让头像行不贴标题栏的关键，照抄后不再"局促"。 */
+.user-dlg { width: 620px; height: 538px; }
+.user-dlg .dlg-hr { top: 49px; }
+.user-body { position: absolute; left: 0; top: 80px; width: 100%; height: 402px; }
+
+/* 头像 36,3 74x74（官方 useravatar size=74） */
+.user-face {
+  position: absolute; left: 36px; top: 3px;
+  width: 74px; height: 74px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: #2A2B30;
+}
+/* 昵称 126,4（微软雅黑 bold 20） / UID 紧跟其下 */
+.u-nick {
+  position: absolute; left: 126px; top: 0;
+  height: 24px; line-height: 24px;
+  font-size: 20px; font-weight: 700; color: #FFFFFF;
+}
+.u-uid {
+  position: absolute; left: 126px; top: 25px;
+  height: 16px; line-height: 16px;
+  font-size: 12px; color: #9C9C9C;
+}
+.u-uid em { font-style: normal; color: #9C9C9C; }
+/* 复制图标官方 16x16 @用户ID右侧 */
+.u-copy {
+  display: inline-block; width: 16px; height: 16px;
+  margin-left: 8px; vertical-align: -3px;
+  background: url(/assets/account_uid_copy.png) 0 0 / 300% 100% no-repeat;
+  cursor: pointer; opacity: .9;
+}
+.u-copy:hover { opacity: 1; }
+
+/* 126 / 226 / 326,41 → 90x28（skin_account_info_btn_png：圆角 14、底 #27282C、描边 #5D5D5D） */
+.u-actions { position: absolute; left: 126px; top: 41px; display: flex; gap: 10px; }
+.u-pill {
+  width: 90px; height: 28px;
+  border-radius: 14px;
+  font-size: 12px; color: #9C9C9C;
+  background: #27282C;
+  border: 1px solid #5D5D5D;
+}
+.u-pill:hover { border-color: #D9D9D9; color: #FFFFFF; }
+
+/* 会员卡视图 34,89 518x84；卡 201x84、间距 14（官方 scrollview viewSize 846，
+   右侧露半张卡 + 左右箭头翻页；滚轮/触摸板横向滑动同样生效） */
+.u-cards {
+  position: absolute; left: 34px; top: 89px;
+  width: 518px; height: 84px;
+  display: flex; gap: 14px;
+  overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.u-cards::-webkit-scrollbar { display: none; }
+/* 左右翻页箭头 8x14（官方 account_page_up/down） */
+.u-arrow {
+  position: absolute; top: 125px;
+  width: 8px; height: 14px;
+  cursor: pointer;
+}
+.u-arrow::before {
+  content: "";
+  position: absolute; left: 2px; top: 3px;
+  width: 7px; height: 7px;
+  border-left: 1px solid #6E6F75;
+  border-bottom: 1px solid #6E6F75;
+}
+.u-arrow.left::before { transform: rotate(45deg); }
+.u-arrow.right::before { transform: rotate(-135deg); left: 0; }
+.u-arrow:hover::before { border-color: #C8C8C8; }
+/* 到两端时箭头变暗（官方 skin_account_page_up/down 的 disable 态） */
+.u-arrow.off { cursor: default; }
+.u-arrow.off::before { border-color: #3A3B41; }
+/* 卡背景 skin_syssetting_dlg_card_bkg：#FEF3E1 → #FFCC98 */
+.uv-card {
+  position: relative; flex: none;
+  width: 201px; height: 84px;
+  border-radius: 6px;
+  background: linear-gradient(135deg, #FEF3E1, #FFCC98);
+  color: #73483A;
+}
+.uv-ico {
+  position: absolute; left: 10px; top: 18px;
+  width: 16px; height: 14px;
+  background: url(/assets/account_card_icon.png) 0 0 / 300% 100% no-repeat;
+}
+.uv-ico.i0 { background-position: 0 50%; }
+.uv-ico.i1 { background-position: 50% 50%; }
+.uv-ico.i2 { background-position: 100% 50%; }
+.uv-card b {
+  position: absolute; left: 30px; top: 17px;
+  font-size: 12px; font-weight: 700; color: #73483A;
+}
+/* 右侧到期小字（官方 [10,17,-10,32 右对齐） */
+.uv-exp {
+  position: absolute; right: 10px; top: 17px;
+  font-size: 12px; color: #984343; text-align: right;
+}
+.uv-card p {
+  position: absolute; left: 10px; top: 50px;
+  width: 128px;
+  font-size: 14px; color: #73483A;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 开通按钮 140,49 51x22（圆角 11、渐变 #FE5451→#FD7453） */
+.uv-open {
+  position: absolute; right: 10px; bottom: 13px;
+  width: 51px; height: 22px;
+  border-radius: 11px;
+  font-size: 12px; font-weight: 700; color: #FFFFFF;
+  background: linear-gradient(90deg, #FE5451, #FD7453);
+}
+.uv-open:hover { background: linear-gradient(90deg, #FF7270, #FF7E5F); }
+
+/* 资料行 0,193 601x209：图标 34 / 标签 67 / 说明 249 / 按钮 446（106x30），行距 50 */
+.u-rows { position: absolute; left: 0; top: 193px; width: 601px; height: 209px; }
+.u-row { position: absolute; left: 0; width: 100%; height: 50px; }
+/* 行首图标：官方 account_setting_icon_png，4 帧 44x44 → 显示 22x22 */
+.u-ico {
+  position: absolute; left: 34px; top: 4px;
+  width: 22px; height: 22px;
+  background: url(/assets/account_row_icon.png) 0 0 / 400% 100% no-repeat;
+}
+.u-ico.i0 { background-position: 0 50%; }
+.u-ico.i1 { background-position: 33.33% 50%; }
+.u-ico.i2 { background-position: 66.66% 50%; }
+.u-ico.i3 { background-position: 100% 50%; }
+.ur-label {
+  position: absolute; left: 67px; top: 9px;
+  font-size: 14px; color: #767676;
+}
+.ur-tip {
+  position: absolute; left: 249px; top: 10px;
+  font-size: 12px; color: #767676;
+}
+.ur-btn {
+  position: absolute; left: 446px; top: 0;
+  width: 106px; height: 30px;
+  border-radius: 4px;
+  font-size: 12px; color: #9C9C9C;
+  background: #27282C;
+  border: 1px solid #5D5D5D;
+}
+.ur-btn:hover { border-color: #D9D9D9; color: #FFFFFF; }
+.ur-btn:disabled { color: #5D5D5D; border-color: #414141; cursor: default; }
+.ur-btn:disabled:hover { color: #5D5D5D; border-color: #414141; }
+
+/* 底部退出登录条 0,402 → 56 */
+.user-foot {
+  position: absolute; left: 0; bottom: 0;
+  width: 100%; height: 56px;
+  background: #1C1D20;
+}
+.user-foot .sf-btn {
+  position: absolute; top: 13px; left: 50%;
+  transform: translateX(-50%);
+  height: 30px; padding: 0 18px;
+  border-radius: 4px;
+  background: #27282C; color: #9C9C9C;
+  border: 1px solid #5D5D5D;
+  font-size: 12px;
+}
+.user-foot .sf-btn:hover { border-color: #D9D9D9; color: #FFFFFF; }

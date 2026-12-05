@@ -4,12 +4,28 @@
     "read": {
       "uci": [
         "akd"
-      ]
+      ],
+      "file": {
+        "/sbin/logread": [
+          "exec"
+        ],
+        "/etc/init.d/akd": [
+          "exec"
+        ],
+        "/etc/rc.d/S90akd": [
+          "read"
+        ]
+      }
     },
     "write": {
       "uci": [
         "akd"
-      ]
+      ],
+      "file": {
+        "/etc/init.d/akd": [
+          "exec"
+        ]
+      }
     }
   }
 }

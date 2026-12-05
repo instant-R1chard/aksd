@@ -3,97 +3,194 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AK 加速器</title>
+<title>AK加速器</title>
 <link rel="stylesheet" href="/style.css">
+<!-- 官方客户端发送短信前使用腾讯验证码（appid 191855987，见 tencent-verification.html） -->
+<script src="https://turing.captcha.qcloud.com/TCaptcha.js"></script>
 </head>
 <body>
+<!-- 画布：官方 root 1258x840（main_wnd 20,20,-20,-20 → 1218x800，四周 20px 描边内缩）
+     按视口等比缩放（不重排），保证与官方像素比例一致 -->
 <div class="stage" id="stage">
 <div class="app" id="app">
 
-  <!-- 背景层：游戏图 + 三面蒙层（原 main root 1258x840） -->
-  <div class="game-pic"></div>
+  <!-- 游戏美术背景 game_pic_bkg：118,57 1100x658（相对 main_wnd，即画布左上角） -->
+  <div class="game-pic" id="gamePic"></div>
+
+  <!-- 三面蒙层 game_pic_mantle：1218x800，用于压暗左上文本区与底部卡片区 -->
   <div class="mantle">
     <i class="m-left"></i>
     <i class="m-top"></i>
     <i class="m-bottom"></i>
   </div>
 
-  <!-- main_wnd 20,20,-20,-20 => 1218x800 -->
-  <div class="main-wnd">
+  <!-- ============ 标题栏 caption 1218x80 ============ -->
+  <header class="caption">
+    <img class="logo" src="/assets/main_logo.png" alt="AK加速器">
 
-    <!-- ============ 标题栏 caption 1218x80 ============ -->
-    <header class="caption">
-      <img class="logo" src="/assets/main_logo.png" alt="AK 加速器">
+    <!-- tab_pos 0,90,180,279 → 250/340/430/529 @y32
+         官方「充值 / 活动中心」为内嵌网页，授权前只占位不显示（保留 180 / 279 两个位） -->
+    <nav class="main-tabs" id="mainTabs">
+      <button class="mtab active" data-view="accel" type="button">加速</button>
+      <button class="mtab" data-view="library" type="button">游戏库</button>
+    </nav>
 
-      <nav class="main-tabs" id="mainTabs">
-        <button class="mtab active" data-view="accel" type="button">加速</button>
-        <button class="mtab" data-view="library" type="button">游戏库</button>
-      </nav>
+    <!-- edit_search 216x28：放大镜烘在官方皮肤右端（scaleframe marginex 30,2,44,2），
+         不要再叠一个独立图标元素 -->
+    <div class="caption-search">
+      <input id="gameKeyword" type="search" placeholder="搜索游戏" autocomplete="off">
+    </div>
 
-      <div class="caption-search">
-        <i class="search-ico"></i>
-        <input id="gameKeyword" type="search" placeholder="搜索游戏" autocomplete="off">
+    <button id="btnLoginOpen" class="btn-login" type="button">登录</button>
+    <button id="userAvatar" class="avatar hidden" type="button" title="账户信息"></button>
+
+    <!-- 官方还有 客服 1040 / 手机端 1074 / 最小化 1138 三个位；Web 控制台不提供，位置留空 -->
+    <div class="win-tools">
+      <button id="btnSettings" class="win-tool ico-setting" type="button" title="设置"></button>
+      <button id="btnClose" class="win-tool ico-close" type="button" title="关闭"></button>
+    </div>
+  </header>
+
+  <!-- ============ 左栏 rgnWnd 30,95 190x675 ============ -->
+  <aside class="sidebar">
+    <div id="gameList" class="game-list"></div>
+
+    <!-- 官方在 12,504 / 12,554 放「微信小游戏」「喜加一」；此处一个用于设备页，
+         12,554 仍为空位（不显示占位框，授权后再填） -->
+    <button id="btnDevices" class="side-btn side-dev" type="button" title="内网设备识别">
+      <svg class="sb-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+           stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="8" cy="8" r="2.4"/>
+        <circle cx="2.8" cy="3" r="1.5"/>
+        <circle cx="13.2" cy="3" r="1.5"/>
+        <circle cx="8" cy="13.4" r="1.5"/>
+        <path d="M6.15 6.6 3.95 4.15M9.85 6.6l2.2-2.45M8 10.4v1.5"/>
+      </svg>
+      <span>内网设备</span>
+    </button>
+
+    <!-- 免费时间段 mygame_free_time_tip 25,609 141x51：官方为静态图（文字烘在素材里），恒定显示 -->
+    <p id="freeTip" class="free-tip" aria-hidden="true"></p>
+  </aside>
+
+  <!-- ============ 工作区 250,80 968x720 ============ -->
+  <main class="workspace" id="workspace">
+
+    <!-- 内页：游戏库 -->
+    <section id="pageLibrary" class="wpage page-library hidden">
+      <!-- 搜索结果头：对齐官方 search_success_wnd 的「返回 / 共搜索到 N 个结果」 -->
+      <div id="libSearchHead" class="lib-search-head hidden"></div>
+      <div id="libFilters" class="lib-filters"></div>
+      <div id="libGrid" class="lib-grid">
+        <p class="empty">页面加载中...</p>
       </div>
+    </section>
 
-      <button id="btnLoginOpen" class="btn-login" type="button">登录</button>
-      <button id="userAvatar" class="avatar hidden" type="button" title="账户信息"></button>
-
-      <div class="win-tools">
-        <button id="btnSettings" class="win-tool ico-setting" type="button" title="设置"></button>
+    <!-- 内页：设备（自建能力，非官方页面）——OpenWrt 上没有游戏进程可识别，
+         所以加速的第一步是「选一台设备」，加速建立后只把这台设备的流量导进隧道 -->
+    <section id="pageDevices" class="wpage page-devices hidden">
+      <div class="dev-head">
+        <p class="dev-tip">选一台设备，为它即将运行的游戏加速（同一时间只服务一台设备）</p>
+        <button id="devRefresh" class="btn btn-sm" type="button">刷新</button>
       </div>
-    </header>
-
-    <!-- ============ 左栏 我的游戏 190x675 @30,95 ============ -->
-    <aside class="sidebar">
-      <div id="gameList" class="game-list">
-        <p class="empty">正在加载游戏…</p>
+      <div id="devList" class="dev-list">
+        <p class="empty">正在扫描内网设备...</p>
       </div>
-      <button id="btnAllGame" class="allgame" type="button">
-        <i class="allgame-ico"></i><em>我的游戏</em>
-      </button>
-      <p id="freeTip" class="free-tip hidden">免费时间段（北京时间）<em>00:00-14:00</em></p>
-    </aside>
+      <div class="dev-help">
+        <button id="devHelpBtn" class="dev-link" type="button">找不到你的主机？</button>
+        <div id="devHelpBox" class="dev-help-box hidden">
+          <p>1. 主机需与运行插件的光猫/路由器处在<b>同一网段</b>（用有线或同一 Wi-Fi）。</p>
+          <p>2. 主机若开启「随机 MAC」，每次开机都会被识别成新设备，建议在主机网络设置里关闭。</p>
+          <p>3. 列表来自 ARP 表与 mDNS 嗅探：主机开机并联网后点「刷新」即可看到，识别不出型号时手动标记类型即可。</p>
+          <p>4. 标记只影响显示与推荐，不改变加速效果；加速时按 IP（或 MAC 实时解析出的 IP）精确放行。</p>
+        </div>
+      </div>
+    </section>
 
-    <!-- ============ 工作区 968x720 @230,80 ============ -->
-    <main class="workspace">
+    <!-- 内页：充值 / 活动中心（官方为内嵌网页，授权前不呈现，标签位与页面尺寸预留） -->
 
-      <!-- ---------- 内页1：游戏详情 ---------- -->
-      <section id="pageGame" class="page page-game">
-        <div id="msgBar" class="msg-bar hidden">
+    <!-- 加速页（游戏详情 ⇄ 加速详情，官方 tabctrl4 animateType=1：横向滑入） -->
+    <div class="accel-view" id="accelView">
+
+      <!-- ---------- page0：游戏详情 968x720 ---------- -->
+      <section id="pageGame" class="wpage page-game">
+        <!-- game_msg_wnd 0,15 938x26 -->
+        <div id="msgBar" class="game-msg hidden">
           <i class="msg-tip"></i>
           <span id="msgText"></span>
         </div>
 
-        <h1 id="gameName" class="gname">选择左侧游戏</h1>
+        <!-- game_name_wnd 0,[10 938x37（title 28 bold）-->
+        <div class="game-head">
+          <span class="gh-exip hidden" id="gameExip"></span>
+          <h1 id="gameName" class="gname">选择左侧游戏</h1>
+        </div>
 
-        <p class="gplatform">
-          <span id="gameMeta">尚未选择游戏</span>
+        <!-- game_platform 0,[20：未选游戏时官方显示「尚未选择游戏」，
+             选中后显示平台/同时加速行 -->
+        <p class="gplatform" id="gamePlatform">
+          <span class="gp-empty"><i class="gp-ico"></i>尚未选择游戏</span>
+          <span class="gp-item gp-live">将同时加速</span>
+          <span id="gameMeta" class="gp-dim"></span>
         </p>
 
-        <p id="gameDate" class="gdate"></p>
+        <!-- game_date 0,107：最近/累计；下方 137 自建一行「加速设备」——OpenWrt 端
+             加速的对象是设备而不是进程，这一行就是替代原端 process_name 的位置 -->
+        <p id="gameDate" class="gdate">
+          最近加速：<em id="accelLast">—</em><i class="gd-sep"></i>累计加速：<em id="accelTotal">—</em>
+        </p>
+        <p id="accelDeviceRow" class="gdevice">
+          <i class="gdevice-ico"></i>加速设备：<em id="accelDeviceName">未选择</em>
+          <button id="btnPickDevice" class="gdevice-btn" type="button">选择设备</button>
+        </p>
 
-        <div class="gbtns">
+        <!-- 选择区服 0,349 170x50 / 加速游戏 189,349 170x50 -->
+        <div class="game-cta" id="gameCta">
           <button id="btnPickArea" class="gbtn gbtn-sel" type="button">选择区服</button>
           <button id="btnGameSpeed" class="gbtn gbtn-speed" type="button">加速游戏</button>
         </div>
 
+        <!-- game_speed_wnd 0,349 359x50：启动进度条（与按钮同位置互斥） -->
+        <div class="speed-box hidden" id="speedBox">
+          <p class="sp-text" id="spText">正在启动：0%</p>
+          <div class="sp-bar"><i id="spFill"></i></div>
+          <div class="sp-equity"><img src="/assets/accel_equity.png" alt=""></div>
+        </div>
+
+        <!-- advert_wnd 0,456 548x234：官方运营位，授权前不呈现（位置留空，不放占位框） -->
+        <div class="promo-slot" id="promoSlot" aria-hidden="true"></div>
+
+        <!-- 用户信息 rgnWnd 578,456 360x234 -->
         <section class="user-card">
           <h3 class="uc-title">会员时长</h3>
+
           <div class="uc-time">
             <b id="userHours">0</b><span>时</span>
             <b id="userMinutes">0</b><span>分</span>
-            <!-- XML：同尺寸按钮 [10,8 60x26，按时长状态显示其一 -->
-            <button id="userLogin" class="uc-action" type="button">登录</button>
             <button id="userBuy" class="uc-action hidden" type="button">开通</button>
             <button id="userStart" class="uc-action is-time hidden" type="button">恢复</button>
             <button id="userStop" class="uc-action is-stop hidden" type="button">暂停</button>
           </div>
-          <p class="uc-expire">会员到期 <em id="acctVip">—</em></p>
+
+          <p class="uc-expire" id="ucExpire">会员到期 <em id="acctVip">—</em></p>
+
+          <button class="uc-arrow" type="button" title="详情" data-act="usercard"></button>
+
+          <div class="uc-foot">
+            <i class="uc-sep" style="left:89px"></i>
+            <i class="uc-sep" style="left:180px"></i>
+            <i class="uc-sep" style="left:270px"></i>
+            <button class="uc-link" type="button" style="left:15px" data-act="university">大学生特惠</button>
+            <button class="uc-link" type="button" style="left:122px" data-act="cardpack">卡包</button>
+            <button class="uc-link" type="button" style="left:213px" data-act="redeem">兑换</button>
+            <button class="uc-link uc-link-ico" type="button" style="left:295px" data-act="recharge">充值</button>
+          </div>
         </section>
       </section>
 
-      <!-- ---------- 内页2：加速详情 ---------- -->
-      <section id="pageAccel" class="page page-accel hidden">
+      <!-- ---------- page1：加速详情 968x720 ---------- -->
+      <section id="pageAccel" class="wpage page-accel">
+        <!-- 主面板 0,15 698x675 -->
         <div class="accel-main">
           <div id="accelThumb" class="accel-thumb"></div>
 
@@ -104,13 +201,12 @@
 
           <div class="node-bar" id="nodeBar">
             <i class="nb-ico"></i>
-            <span class="nb-text" id="nodeBarText">未选择区服 / 节点</span>
+            <span class="nb-text" id="nodeBarText">选择区服</span>
             <button id="btnSwitchArea" class="nb-btn nb-change" type="button" title="切换区服"><i class="change-ico"></i></button>
             <i class="nb-div"></i>
             <button class="nb-btn nb-star" type="button" title="收藏该节点"></button>
           </div>
 
-          <!-- XML：unitWnd 22px bold 数值 + unitFont 12px 单位（unitPos 0,7） -->
           <div class="metrics">
             <div class="metric m1"><b><span id="metricDelay">—</span><i class="mu" id="metricDelayUnit"></i></b><em>实时延迟</em></div>
             <div class="metric m2"><b><span id="metricLoss">—</span><i class="mu" id="metricLossUnit"></i></b><em>实时丢包</em></div>
@@ -119,13 +215,13 @@
           </div>
 
           <div class="netpanel">
-            <i class="net-ico net-pc"></i>
+            <i class="net-ico net-pc" id="netPcIco"></i>
             <i class="net-arrow a1"></i>
             <i class="net-ico net-accel"></i>
             <i class="net-arrow a2"></i>
             <i class="net-ico net-server"></i>
 
-            <span class="net-label l1">电脑</span>
+            <span class="net-label l1" id="netPcLabel">电脑</span>
             <span class="net-label l2">专线</span>
             <span class="net-label l3">服务器</span>
 
@@ -134,20 +230,28 @@
 
             <span class="net-sub s3">Ping:</span><b class="net-val v1" id="avgDelay">—</b>
             <span class="net-sub s4">Loss:</span><b class="net-val v2" id="avgLoss">—</b>
-            <span class="net-sub s5">Ping:</span><b class="net-val v3">—</b>
-            <span class="net-sub s6">Loss:</span><b class="net-val v4">—</b>
+            <span class="net-sub s5">Ping:</span><b class="net-val v3" id="netRemoteDelay">—</b>
+            <span class="net-sub s6">Loss:</span><b class="net-val v4" id="netRemoteLoss">—</b>
           </div>
 
-          <button id="btnAccelStart" class="accel-btn btn-start" type="button">启动游戏</button>
+          <!-- 原端的「启动游戏」用于拉起本机游戏进程，OpenWrt 插件侧没有该能力，
+               按需求移除；只保留加速计时/停止按钮（官方 30,330 160x50，上移到 30,270 占位） -->
           <button id="btnAccelStop" class="accel-btn btn-stop" type="button" disabled>
             <i class="bolt-ico"></i><span id="stopDuration">00:00:00</span>
           </button>
 
+          <!-- 数据面标识：官方没有这个元素。TUN = 整机 TCP+UDP 都在隧道里；
+               「仅 TCP」= 回落 REDIRECT，主机联机不会被加速（必须让用户看见） -->
+          <span id="accelPlane" class="accel-plane"></span>
+
           <div id="chartBars" class="chart-bars"></div>
+
+          <button class="accel-foot-btn fb1" type="button" data-act="feedback">反馈问题</button>
+          <button class="accel-foot-btn fb2" type="button" data-act="toolbox">网络工具箱</button>
         </div>
       </section>
-    </main>
-  </div>
+    </div>
+  </main>
 
   <!-- ============ 登录弹窗 755x425 ============ -->
   <div id="loginModal" class="overlay hidden">
@@ -162,7 +266,8 @@
           <input id="codeInput" class="lg-input lg-code" type="text" inputmode="numeric" maxlength="6" placeholder="请输入验证码" autocomplete="off">
           <i class="lg-divider"></i>
           <button id="btnSendCode" class="send-code" type="button">发送验证码</button>
-          <p id="loginError" class="login-error">手机号仅用于登录 AK 账号</p>
+          <!-- 官方 login_error_tip：visible=0，默认不显示任何提示（无“手机号仅用于登录”之类的说明） -->
+          <p id="loginError" class="login-error hidden"></p>
           <button id="btnPhoneLogin" class="lg-submit" type="button">登录/注册</button>
           <button id="btnWechatMode" class="wechat-entry" type="button" title="公众号登录"></button>
           <i class="recommend-badge"><em>推荐</em></i>
@@ -170,19 +275,10 @@
         </div>
 
         <div class="login-body hidden" data-panel="qr">
-          <div class="qr-wrap">
-            <div id="qrBox" class="qr-box" title="点击刷新二维码">
-              <img id="qrImage" alt="二维码">
-              <img class="qr-loading" id="qrLoading" src="/assets/loading.png" alt="">
-              <span id="qrHint" class="qr-hint"></span>
-            </div>
-            <div id="qrMask" class="qr-mask hidden">
-              <button id="qrRefresh" class="qr-refresh" type="button" title="刷新二维码"></button>
-              <span class="qr-expired">二维码已失效</span>
-            </div>
-            <img id="qrSuccess" class="qr-success hidden" src="/assets/qr_success.png" alt="">
-          </div>
-          <p class="qr-tips"><span>微信扫码关注</span><b>AK加速器</b><span>快速登录</span></p>
+          <!-- 官方 login_wechat_wnd：二维码 61,101 220x220 + 一行提示
+               微信扫码关注 “AK加速器” 快速登录 + 底部手机号按钮 -->
+          <div class="qr-code" aria-hidden="true"></div>
+          <p class="qr-tip">微信扫码关注<b>“AK加速器”</b>快速登录</p>
           <button class="qr-phone-btn" type="button" data-mode="phone" title="手机号登录"></button>
         </div>
       </div>
@@ -193,6 +289,10 @@
   <div id="nodeModal" class="overlay hidden">
     <div class="dlg node-dlg">
       <span class="dlg-title">设置区服节点</span>
+      <select id="nodeLine" class="node-line-select">
+        <option value="normal">普通区服</option>
+        <option value="exip">独享IP区服</option>
+      </select>
       <button id="btnNodeReload" class="dlg-ico ico-reload" type="button" title="重新加载节点"></button>
       <button id="btnCloseNode" class="dlg-ico ico-dlgclose" type="button" title="关闭"></button>
       <i class="dlg-hr"></i>
@@ -200,7 +300,7 @@
       <div class="area-col">
         <p class="col-tip">区服</p>
         <div id="areaList" class="area-list">
-          <p class="empty">选择游戏后加载区服</p>
+          <p class="empty">页面加载中...</p>
         </div>
       </div>
       <i class="col-line"></i>
@@ -216,18 +316,16 @@
             <span class="h2">延迟</span>
             <span class="h3">丢包</span>
             <span class="h4">状态</span>
-            <span class="h5"></span>
+            <span class="h5">加速模式</span>
           </div>
-          <div id="nodeList" class="node-rows">
-            <p class="empty">请选择区服</p>
-          </div>
+          <div id="nodeList" class="node-rows"></div>
         </div>
       </div>
 
       <footer class="node-foot">
         <i class="foot-logo"></i>
         <div class="foot-names">
-          <span id="selectedGame" class="foot-game">未选择游戏</span>
+          <span id="selectedGame" class="foot-game"></span>
           <span id="selectedNode" class="foot-node"></span>
         </div>
         <button id="btnQuickAccel" class="quick-btn" type="button">一键加速</button>
@@ -235,21 +333,138 @@
     </div>
   </div>
 
-  <!-- ============ 设置弹窗 ============ -->
+  <!-- ============ 选择加速设备（OpenWrt 端：加速的对象是设备，不是进程） ============ -->
+  <div id="deviceModal" class="overlay hidden">
+    <div class="dlg dev-dlg">
+      <span class="dlg-title">选择加速设备</span>
+      <button id="btnCloseDevicePick" class="dlg-ico ico-dlgclose" type="button" title="关闭"></button>
+      <i class="dlg-hr"></i>
+      <p class="dev-pick-tip">同一时间只加速一台设备。主机开机联网后若没出现，点「刷新」。</p>
+      <div id="devicePickList" class="dev-pick">
+        <p class="empty">正在扫描内网设备...</p>
+      </div>
+      <footer class="dev-pick-foot">
+        <button id="btnDevicePickRefresh" class="btn btn-sm" type="button">刷新</button>
+        <button id="btnDevicePickManage" class="btn btn-sm" type="button">管理设备类型</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- ============ 通用确认弹窗（复刻官方 common_box：标题 + 内容 + 取消/确定） ============ -->
+  <div id="confirmModal" class="overlay hidden">
+    <div class="dlg confirm-dlg">
+      <span class="cd-title" id="cdTitle">提示</span>
+      <p class="cd-content" id="cdContent"></p>
+      <footer class="cd-btns">
+        <button id="cdCancel" class="cd-btn" type="button">取消</button>
+        <button id="cdOk" class="cd-btn primary" type="button">确定</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- ============ 用户信息弹窗（复刻官方「账号设置」布局；头像点击打开） ============ -->
+  <div id="userModal" class="overlay hidden">
+    <div class="dlg user-dlg">
+      <span class="dlg-title">账号设置</span>
+      <button id="btnCloseUser" class="dlg-ico ico-dlgclose" type="button" title="关闭"></button>
+      <i class="dlg-hr"></i>
+      <div class="user-body">
+        <!-- 头像 36,3 74x74 / 昵称 126,4（20 bold）/ UID 126,30（坐标取自 DLG_SYS_SETTING 账号页） -->
+        <img id="userFace" class="user-face" alt="" src="/assets/account_head_default.png">
+        <b id="userNick" class="u-nick">—</b>
+        <span class="u-uid">UID: <em id="userUid">—</em><i id="uidCopy" class="u-copy" title="复制"></i></span>
+
+        <!-- 126/226/326,41 → 90x28 圆角胶囊 -->
+        <div class="u-actions">
+          <button class="u-pill" type="button" data-act="cardpack">我的卡包</button>
+          <button class="u-pill" type="button" data-act="redeem">口令兑换</button>
+          <button class="u-pill" type="button" data-act="recharge">充值/续费</button>
+        </div>
+
+        <!-- 会员卡视图 34,89 518x84：卡 201x84、间距 14（官方 viewSize 846，可按 215 翻页） -->
+        <i class="u-arrow left" id="uCardsPrev" style="left:16px" role="button" title="上一张"></i>
+        <div class="u-cards" id="uCards">
+          <div class="uv-card">
+            <i class="uv-ico i1"></i>
+            <b>AK会员(SVIP)</b>
+            <span class="uv-exp" id="ucSvipExp"></span>
+            <p><span id="ucSvipState">暂无加速时长</span></p>
+            <button class="uv-open" type="button" data-act="recharge">开通</button>
+          </div>
+          <div class="uv-card">
+            <i class="uv-ico i2"></i>
+            <b>游戏年卡</b>
+            <span class="uv-exp"></span>
+            <p><span id="ucYearState">暂无游戏加速年卡</span></p>
+            <button class="uv-open" type="button" data-act="recharge">开通</button>
+          </div>
+          <div class="uv-card">
+            <i class="uv-ico i0"></i>
+            <b>独享IP</b>
+            <span class="uv-exp"></span>
+            <p><span>暂未开通独享专线</span></p>
+            <button class="uv-open" type="button" data-act="recharge">开通</button>
+          </div>
+        </div>
+        <i class="u-arrow right" id="uCardsNext" style="left:562px" role="button" title="下一张"></i>
+
+        <!-- 资料行 0,193 601x209：图标 34 / 标签 67 / 说明 249 / 按钮 446（106x30），行距 50 -->
+        <div class="u-rows">
+          <div class="u-row" style="top:0px">
+            <i class="u-ico i0"></i>
+            <span class="ur-label">修改头像</span>
+            <span class="ur-tip">1M以下png、jpg</span>
+            <button class="ur-btn" type="button" data-act="upload-face">选择上传</button>
+          </div>
+          <div class="u-row" style="top:50px">
+            <i class="u-ico i1"></i>
+            <span class="ur-label">实名认证</span>
+            <span class="ur-tip" id="urRealName">—</span>
+            <button class="ur-btn" type="button" id="urRealBtn" data-act="realname">已认证</button>
+          </div>
+          <div class="u-row" style="top:101px">
+            <i class="u-ico i2"></i>
+            <span class="ur-label">微信</span>
+            <span class="ur-tip" id="urWechat">已绑定</span>
+            <button class="ur-btn" type="button" data-act="unbind-wechat">解绑</button>
+          </div>
+          <div class="u-row" style="top:151px">
+            <i class="u-ico i3"></i>
+            <span class="ur-label">Steam账号</span>
+            <span class="ur-tip" id="urSteam">未绑定</span>
+            <button class="ur-btn" type="button" data-act="bind-steam">去绑定</button>
+          </div>
+        </div>
+      </div>
+      <footer class="user-foot">
+        <button id="btnLogoutUser" class="sf-btn logout-btn hidden" type="button">退出登录</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- ============ 系统设置弹窗 766x482（官方 sysSettingDlg：左 tab + 右滚动项） ============ -->
   <div id="settingsModal" class="overlay hidden">
     <div class="dlg settings-dlg">
-      <span class="dlg-title">高级设置 / 接口校准</span>
+      <span class="dlg-title">系统设置</span>
       <button id="btnCloseSettings" class="dlg-ico ico-dlgclose" type="button" title="关闭"></button>
       <i class="dlg-hr"></i>
-      <div class="settings-body">
-        <p class="col-tip">修改后点击保存；端口变更需重启 akd。接口地址可用于抓包校准。</p>
-        <textarea id="configText" spellcheck="false" placeholder='{"listen_port":8080}'></textarea>
+
+      <div class="ss-tabs">
+        <button class="ss-tab active" type="button" data-pane="sys">系统设置</button>
+        <button class="ss-tab" type="button" data-pane="account">账号设置</button>
       </div>
-      <footer class="settings-foot">
-        <button id="btnConfigLoad" class="sf-btn" type="button">重新读取</button>
-        <button id="btnConfigSave" class="sf-btn primary" type="button">保存配置</button>
-        <button id="btnLogout" class="sf-btn logout-btn hidden" type="button">退出登录</button>
-      </footer>
+      <i class="ss-vline"></i>
+
+      <!-- OpenWrt 插件里原端的启动/加速/按键/关闭选项没有实际作用，只保留版本信息 -->
+      <div class="ss-scroll">
+        <div class="ss-inner">
+          <p class="ss-group" style="top:9px">版本信息</p>
+          <!-- 版本号不写死在这里：前端版本取自 app.js 的 FRONT_VERSION，
+               内核版本取自 /api/status 回报的 version（断了才回退常量） -->
+          <div class="ss-kv" style="top:42px"><span>前端版本</span><b id="frontVersion">—</b></div>
+          <div class="ss-kv" style="top:82px"><span>内核版本</span><b id="kernelVersion">—</b></div>
+        </div>
+      </div>
     </div>
   </div>
 

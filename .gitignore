@@ -13,3 +13,23 @@ sdk/
 
 # ---- 调试服务运行数据 ----
 debug/data/
+
+# ---- 逆向抓包取证原始数据（体积大，属 re/ 取证资料，不进代码仓库）----
+debug/*
+!debug/akd_udp_check.py
+
+# ---- Windows 验证载体的构建产物 / 运行时数据（只提交 .go 源码）----
+wincore/dist/
+wincore/data/
+wincore/*.exe
+wincore/*.exe.bak-*
+wincore/*.bak
+
+# ---- 缓存 ----
+__pycache__/
+*.pyc
+
+# ---- 运行日志 / 备份（不进版本库）----
+*.log
+*.bak
+*.bak-*

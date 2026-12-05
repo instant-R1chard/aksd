@@ -36,32 +36,55 @@ static int finish_login(akd_ctx_t *ctx, json_object *root, char *msg, size_t msg
     return 0;
 }
 
-int akd_auth_send_code(akd_ctx_t *ctx, const char *phone, char *msg, size_t msg_size)
+/* 登录只用桌面端会话方法 pc_phone_login。
+ *
+ * 官网网页端/活动页用的是 gw_phone_login，两者虽然同一个网关、同一个 URL，
+ * 但拿到的是「网页会话」身份：后续 new-node / verify / 免费时段放行都按会话
+ * 类型判定，网页会话会被当成会员已过期，甚至在服务端留下不一致的身份记录。
+ * 本进程扮演的是 Windows 桌面客户端，必须一条路走到底，因此不再回退 gw。 */
+static int send_code_once(akd_ctx_t *ctx, const char *type, const char *qphone,
+                          const char *qchan, const char *qrand, const char *qticket,
+                          const char *qguid, char *err, size_t err_size)
+{
+    char url[AKD_URL];
+    snprintf(url, sizeof(url),
+             "%s?type=%s&phone=%s&channel_number=%s&randstr=%s&ticket=%s&guid=%s",
+             ctx->cfg.url_login_send, type, qphone, qchan, qrand, qticket, qguid);
+
+    json_object *root = NULL;
+    if (akd_api_call(ctx, "GET", url, NULL, &root, err, err_size) != 0) {
+        return -1;
+    }
+    json_object_put(root);
+    return 0;
+}
+
+int akd_auth_send_code(akd_ctx_t *ctx, const char *phone, const char *randstr,
+                       const char *ticket, char *msg, size_t msg_size)
 {
     if (!phone || !*phone) {
         copy_msg(msg, msg_size, "手机号为空");
         return -1;
     }
 
-    char qphone[64], qchan[64], qguid[64];
+    char qphone[64], qchan[64], qguid[64], qrand[AKD_STR], qticket[AKD_STR];
     akd_urlencode(phone, qphone, sizeof(qphone));
     akd_urlencode(ctx->cfg.channel_number, qchan, sizeof(qchan));
     akd_urlencode(ctx->guid, qguid, sizeof(qguid));
+    akd_urlencode(randstr ? randstr : "", qrand, sizeof(qrand));
+    akd_urlencode(ticket ? ticket : "", qticket, sizeof(qticket));
 
-    char url[AKD_URL];
-    snprintf(url, sizeof(url),
-             "%s?type=pc_phone_login&phone=%s&channel_number=%s&randstr=&ticket=&guid=%s",
-             ctx->cfg.url_login_send, qphone, qchan, qguid);
-
+    /* randstr/ticket 由前端腾讯验证码（appid 191855987）提供；为空时服务端
+       固定返回“验证码发送失败”，因此不能再用空值试探。 */
     char err[AKD_STR] = {0};
-    json_object *root = NULL;
-    if (akd_api_call(ctx, "GET", url, NULL, &root, err, sizeof(err)) != 0) {
-        copy_msg(msg, msg_size, err[0] ? err : "验证码发送失败");
-        return -1;
+    if (send_code_once(ctx, "pc_phone_login", qphone, qchan, qrand, qticket,
+                       qguid, err, sizeof(err)) == 0) {
+        copy_msg(msg, msg_size, "验证码已发送");
+        return 0;
     }
-    json_object_put(root);
-    copy_msg(msg, msg_size, "验证码已发送");
-    return 0;
+    akd_log(ctx, "send code (pc_phone_login) failed: %s", err);
+    copy_msg(msg, msg_size, err[0] ? err : "验证码发送失败");
+    return -1;
 }
 
 int akd_auth_login_phone(akd_ctx_t *ctx, const char *phone, const char *code,
@@ -82,6 +105,8 @@ int akd_auth_login_phone(akd_ctx_t *ctx, const char *phone, const char *code,
     akd_urlencode(ctx->cfg.channel_number, qchan, sizeof(qchan));
     akd_urlencode(ctx->guid, qguid, sizeof(qguid));
 
+    /* 参数集与官方桌面端一致：type/phone/channel_number/randstr/ticket/guid/code/lang。
+       不再尝试 gw_phone_login（网页/活动页方法，会带来会话身份不一致）。 */
     char url[AKD_URL];
     snprintf(url, sizeof(url),
              "%s?type=pc_phone_login&phone=%s&channel_number=%s&randstr=&ticket=&guid=%s&code=%s&lang=zh",
@@ -90,6 +115,7 @@ int akd_auth_login_phone(akd_ctx_t *ctx, const char *phone, const char *code,
     char err[AKD_STR] = {0};
     json_object *root = NULL;
     if (akd_api_call(ctx, "GET", url, NULL, &root, err, sizeof(err)) != 0) {
+        akd_log(ctx, "login phone (pc_phone_login) failed: %s", err);
         copy_msg(msg, msg_size, err[0] ? err : "手机登录失败");
         return -1;
     }
@@ -133,12 +159,12 @@ int akd_auth_qr_start(akd_ctx_t *ctx, char *ticket, size_t ticket_size,
         ticket[0] = '\0';
     }
 
+    /*
+     * 官方 /oa/ticket 还要求未公开的参数（实测任意组合均返回“请求参数错误”），
+     * /oa/mini_ticket 空 body 即可返回 {ticket, expire_seconds}，扫码流程一致，
+     * 轮询仍走 /oa/ticket_user。
+     */
     json_object *req = json_object_new_object();
-    json_object_object_add(req, "type", json_object_new_string("pc_wx_login"));
-    json_object_object_add(req, "channel_number", json_object_new_int(atoi(ctx->cfg.channel_number)));
-    json_object_object_add(req, "api_version", json_object_new_string(ctx->cfg.client_version));
-    json_object_object_add(req, "guid", json_object_new_string(ctx->guid));
-    json_object_object_add(req, "login_type", json_object_new_int(2));
 
     char err[AKD_STR] = {0};
     json_object *root = NULL;
@@ -164,7 +190,7 @@ int akd_auth_qr_start(akd_ctx_t *ctx, char *ticket, size_t ticket_size,
     json_object_put(root);
 
     if (!tmp[0]) {
-        copy_msg(msg, msg_size, "接口未返回 ticket，请用抓包校准 /oa/ticket 参数");
+        copy_msg(msg, msg_size, "接口未返回 ticket，请用抓包校准扫码接口");
         return -1;
     }
     copy_msg(msg, msg_size, "二维码已生成");
@@ -251,6 +277,10 @@ static int account_call(akd_ctx_t *ctx, const char *url, const char *what,
 
     json_object *data = unwrap_data(root);
     char tmp[AKD_STR] = {0};
+
+    /* 身份字段整块改写：读接口（status / 身份头）只看得到改前或改后的完整值 */
+    pthread_mutex_lock(&ctx->acct_lock);
+
     akd_json_str(data, "left_minute", tmp, sizeof(tmp));
     if (tmp[0]) {
         ctx->acct.left_minute = atol(tmp);
@@ -278,6 +308,8 @@ static int account_call(akd_ctx_t *ctx, const char *url, const char *what,
     } else if (!ctx->acct.user_id[0]) {
         snprintf(ctx->acct.user_id, sizeof(ctx->acct.user_id), "%s", ctx->acct.uid);
     }
+
+    pthread_mutex_unlock(&ctx->acct_lock);
 
     akd_session_save(ctx);
     json_object_put(root);
@@ -346,11 +378,14 @@ int akd_auth_timing(akd_ctx_t *ctx, int status, char *msg, size_t msg_size)
     char tmp[AKD_STR] = {0};
     json_object *data = unwrap_data(root);
     akd_json_str(data, "left_minute", tmp, sizeof(tmp));
+
+    pthread_mutex_lock(&ctx->acct_lock);
     if (tmp[0]) {
         ctx->acct.left_minute = atol(tmp);
     }
-
     ctx->acct.timing = status != AKD_TIMING_PAUSE;
+    pthread_mutex_unlock(&ctx->acct_lock);
+
     akd_session_save(ctx);
     json_object_put(root);
     copy_msg(msg, msg_size, status == AKD_TIMING_START  ? "已启动时长计时"
@@ -362,6 +397,8 @@ int akd_auth_timing(akd_ctx_t *ctx, int status, char *msg, size_t msg_size)
 
 void akd_auth_logout(akd_ctx_t *ctx)
 {
+    pthread_mutex_lock(&ctx->acct_lock);
     memset(&ctx->acct, 0, sizeof(ctx->acct));
+    pthread_mutex_unlock(&ctx->acct_lock);
     unlink(ctx->session_path);
 }
