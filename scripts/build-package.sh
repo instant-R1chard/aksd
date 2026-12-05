@@ -21,10 +21,13 @@ chmod +x "$SDK/package/akd/files/etc/init.d/akd" \
 
 cd "$SDK"
 
-# 最小化 feeds：只更新 packages feed、只装 akd 的构建依赖
+# feeds：必须同时更新 base + packages。
+#   - libmbedtls / libjson-c / ca-bundle 在 base feed；
+#   - curl 默认 TLS 后端是 mbedtls，base 索引缺失会导致 "No feed for package
+#     'libmbedtls' found"，进而 curl configure "TLS not detected" 编译失败。
 if [ -x scripts/feeds ]; then
-    ./scripts/feeds update packages
-    ./scripts/feeds install libcurl libjson-c ca-bundle
+    ./scripts/feeds update base packages
+    ./scripts/feeds install libcurl libmbedtls libjson-c ca-bundle
 fi
 
 # SDK prereq 在 ubuntu-latest 上误报 GNU install 缺失：
@@ -36,6 +39,6 @@ touch "$SDK/staging_dir/host/.prereq-build"
 export CCACHE_DIR="${CCACHE_DIR:-$HOME/.cache/ccache}"
 mkdir -p "$CCACHE_DIR"
 make FORCE=1 defconfig
-printf 'CONFIG_CCACHE=y\n' >> "$SDK/.config"
+printf 'CONFIG_CCACHE=y\nCONFIG_PACKAGE_libmbedtls=y\n' >> "$SDK/.config"
 
 make FORCE=1 package/akd/compile package/luci-app-akd/compile V=s -j"$(nproc)"
