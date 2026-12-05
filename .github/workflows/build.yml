@@ -123,9 +123,12 @@ jobs:
             *)         tar -xf       "$RUNNER_TEMP/sdk.tar" -C "$SDK" --strip-components=1 ;;
           esac
           cd "$SDK"
+          # SDK 的 prereq 在 ubuntu-latest 上误报 GNU install 缺失，FORCE 变量对该
+          # 检查无效；直接标记 prereq 目标已完成（宿主已装 build-essential/coreutils）。
+          mkdir -p "$SDK/staging_dir/host"
+          touch "$SDK/staging_dir/host/.prereq-build"
           # 只编译自定义 package，不需要 feeds 里的其他源；跳过 feeds update/install
           # 可省去大量 git 拉取时间（此前正是卡在这一步）
-          # 必须作为 make 变量显式传入；仅靠 job env 的 FORCE 不会被 prereq-build.mk 读取
           make FORCE=1 defconfig
 
       - name: 装配 package/akd 与 package/luci-app-akd
