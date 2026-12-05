@@ -25,6 +25,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <time.h>
+#include <unistd.h>   /* unlink()：清理 dnsmasq 配置文件 */
 
 typedef struct { uint32_t start, end; } ip_range_t;
 
