@@ -125,7 +125,8 @@ jobs:
           cd "$SDK"
           # 只编译自定义 package，不需要 feeds 里的其他源；跳过 feeds update/install
           # 可省去大量 git 拉取时间（此前正是卡在这一步）
-          make defconfig
+          # 必须作为 make 变量显式传入；仅靠 job env 的 FORCE 不会被 prereq-build.mk 读取
+          make FORCE=1 defconfig
 
       - name: 装配 package/akd 与 package/luci-app-akd
         run: |
@@ -147,7 +148,7 @@ jobs:
 
       - name: 编译
         working-directory: ${{ env.SDK }}
-        run: make package/akd/compile package/luci-app-akd/compile V=s -j"$(nproc)"
+        run: make FORCE=1 package/akd/compile package/luci-app-akd/compile V=s -j"$(nproc)"
 
       - name: 收集并校验产物
         run: |
