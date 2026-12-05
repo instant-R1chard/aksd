@@ -64,13 +64,19 @@ jobs:
                       ['bash', 'scripts/resolve-version.sh', series, version, targets_csv],
                       text=True).strip()
 
+              # matrix 轴必须是数组；这里用 include-only 形式，每个条目携带全部变量，
+              # 保证每个 target 生成一个独立 job 且 matrix.<key> 全部可用。
               matrix = {
-                  'version': version,
-                  'manager': mgr,
-                  'series': series,
-                  'fmt': g['fmt'],
                   'include': [
-                      {'target': t['target'], 'slug': t['slug']} for t in g['targets']
+                      {
+                          'version': version,
+                          'manager': mgr,
+                          'series': series,
+                          'fmt': g['fmt'],
+                          'target': t['target'],
+                          'slug': t['slug'],
+                      }
+                      for t in g['targets']
                   ],
               }
               out.write(f'{mgr}={json.dumps(matrix, separators=(",", ":"))}\n')
