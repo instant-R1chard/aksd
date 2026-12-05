@@ -88,7 +88,7 @@ jobs:
           restore-keys: |
             sdk-${{ matrix.release }}-${{ matrix.slug }}-
 
-      - name: 下载解压 SDK 并初始化 feeds
+      - name: 下载解压 SDK 并生成配置
         if: steps.cache-sdk.outputs.cache-hit != 'true'
         env:
           REL: ${{ matrix.release }}
@@ -123,10 +123,8 @@ jobs:
             *)         tar -xf       "$RUNNER_TEMP/sdk.tar" -C "$SDK" --strip-components=1 ;;
           esac
           cd "$SDK"
-          if [ -x scripts/feeds ]; then
-            ./scripts/feeds update -a
-            ./scripts/feeds install -a || echo "::warning::feeds 部分安装失败，继续尝试编译"
-          fi
+          # 只编译自定义 package，不需要 feeds 里的其他源；跳过 feeds update/install
+          # 可省去大量 git 拉取时间（此前正是卡在这一步）
           make defconfig
 
       - name: 装配 package/akd 与 package/luci-app-akd
