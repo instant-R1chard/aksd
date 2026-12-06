@@ -30,7 +30,7 @@ define Package/akd
   SECTION:=net
   CATEGORY:=Network
   TITLE:=AK accelerator core daemon (akd)
-  DEPENDS:=+libcurl +libjson-c +ca-bundle
+  DEPENDS:=+libcurl +libjson-c +ca-bundle +libatomic
 endef
 
 define Package/akd/description
@@ -56,7 +56,7 @@ define Build/Compile
 		-o $(PKG_BUILD_DIR)/akd \
 		$(PKG_BUILD_DIR)/src/*.c \
 		$(TARGET_LDFLAGS) -Wl,--gc-sections -Wl,--as-needed \
-		-lcurl -ljson-c -lpthread -s
+		-lcurl -ljson-c -lpthread -latomic -s
 	# 构建期预压缩文本资源：运行时直接发 .gz，压缩成本不落在路由器 CPU 上
 	(cd $(PKG_BUILD_DIR)/www && for f in index.html style.css app.js; do [ -f $$f ] && gzip -9 -c $$f > $$f.gz; done; true)
 endef
