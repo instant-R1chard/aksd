@@ -328,12 +328,10 @@ jobs:
             exit 1
           fi
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${FILES[@]}" --clobber
-            echo "已更新 Release $TAG"
-          else
-            gh release create "$TAG" "${FILES[@]}" \
-              --title "$TITLE" --generate-notes \
-              --target "${{ github.sha }}" $PRERELEASE
-            echo "已创建 Release $TAG"
-          fi
+          # snapshot release 每次构建都是全新产物；先清理可能残留的同名 release，
+          # 再统一走 create，避免 gh release upload 命中 stale upload_url 后 404。
+          gh release delete "$TAG" --yes >/dev/null 2>&1 || true
+          gh release create "$TAG" "${FILES[@]}" \
+            --title "$TITLE" --generate-notes \
+            --target "${{ github.sha }}" $PRERELEASE
+          echo "已创建 Release $TAG"
