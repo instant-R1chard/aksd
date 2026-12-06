@@ -37,6 +37,15 @@ define Package/luci-app-akd/description
   account session; acceleration features stay in the akd web console.
 endef
 
+# 纯 JS/JSON 包，没有需要编译的源码。
+# OpenWrt 默认的 Build/Compile 会去 build_dir 里 make，但该目录没有 Makefile，
+# 导致 "No targets specified and no makefile found"。这里覆盖成空操作。
+define Build/Prepare
+endef
+
+define Build/Compile
+endef
+
 define Package/luci-app-akd/install
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
 	$(INSTALL_DATA) ./luci-root/usr/share/rpcd/acl.d/luci-app-akd.json \
