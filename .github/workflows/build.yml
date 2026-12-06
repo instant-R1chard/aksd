@@ -351,6 +351,8 @@ jobs:
           fi
           echo "已创建 Release $TAG (id=$RID)"
 
+          # 产物文件名已由 collect-artifacts.sh 扁平化为唯一名（含 mgr/ver/slug），
+          # 直接按 basename 上传即可，不会同名冲突。
           for f in "${FILES[@]}"; do
             name=$(basename "$f")
             code=$(curl -sS -H "$AUTH" -H "Content-Type: application/octet-stream" \

@@ -30,9 +30,12 @@ while IFS= read -r -d '' f; do
         mgr="unknown"; ver="unknown"; slug="$dname"
     fi
 
-    dest="$REL/$mgr/$ver/$slug"
-    mkdir -p "$dest"
-    cp -v "$f" "$dest/"
+    # 各 target 的产物 basename 完全相同（akd_3.0.0-r1.apk 等），直接平铺会
+    # 在 Release 上传时因同名 asset 命中 422。这里扁平化为带 mgr/ver/slug 的
+    # 唯一文件名，SHA256SUMS 也用同一名字，用户下载后可直接 sha256sum -c。
+    dest="$REL/$mgr-$ver-$slug-$base"
+    mkdir -p "$REL"
+    cp -v "$f" "$dest"
     FOUND=$((FOUND + 1))
 done < <(find "$ART" -type f \( -name '*.ipk' -o -name '*.apk' \) -print0)
 
