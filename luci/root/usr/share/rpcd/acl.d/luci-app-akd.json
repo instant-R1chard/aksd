@@ -19,7 +19,8 @@
     },
     "write": {
       "uci": [
-        "akd"
+        "akd",
+        "*"
       ],
       "file": {
         "/etc/init.d/akd": [

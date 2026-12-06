@@ -3,7 +3,6 @@
 'require uci';
 'require fs';
 'require ui';
-'require rpc';
 
 /*
  * AK 加速器 LuCI 控制面板
@@ -21,25 +20,9 @@
  * 另外保留：服务启停/开机自启、时长计时、Web/SOCKS 端口与调试配置。
  */
 
-var callUciSet = rpc.declare({
-	object: 'uci',
-	method: 'set',
-	params: [ 'config', 'section', 'option', 'value' ]
-});
-
-var callUciCommit = rpc.declare({
-	object: 'uci',
-	method: 'commit',
-	params: [ 'config' ]
-});
-
-var callUciApply = rpc.declare({
-	object: 'uci',
-	method: 'apply',
-	params: [ 'rollback' ],
-	expect: {}
-});
-
+/* UCI 写入统一走 uci 模块（uci.set/uci.save）而非裸 rpc.declare：
+ * 裸 rpc.call('uci.commit') 在新版 rpcd 下会因会话 ACL 上下文缺失返回
+ * -32002 Access denied；uci 模块走 LuCI 标准 RPC 会话路径，权限正常。 */
 var CFG = 'akd';
 var SEC = 'main';
 var AUTOSTART = '/etc/rc.d/S90akd';
@@ -216,50 +199,50 @@ return view.extend({
 
 		function pill(text, color) {
 			return E('span', {
-				style: 'display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;' +
-					'background:rgba(127,127,127,.15);' +
-					(color ? 'color:' + color + ';' : '')
+				class: 'akd-pill',
+				style: (color ? 'color:' + color + ';' : '')
 			}, text);
 		}
 
 		function smallBtn(label, cls, click) {
 			return E('button', {
 				class: 'cbi-button ' + (cls || 'cbi-button-action'),
-				style: 'margin:2px 4px 2px 0;padding:2px 10px;font-size:12px',
 				click: function(ev) { ev.preventDefault(); click(); }
 			}, label);
 		}
 
-		/* 统一紧凑列表渲染：一行一条（序号 + 主标题 + 副信息），点击选中高亮。
-		 * 取代此前几百个黑色小按钮平铺——既长又丑，且没有视觉层级。 */
+		/* 统一紧凑列表：LuCI 标准表格样式（cbi-section-table），一行一条，
+		 * 点击选中高亮；对齐到列、有 hover 反馈，不再用一堆黑色小按钮平铺。 */
 		function renderPickList(box, list, activeId, labelOf, subOf, onPick, emptyText) {
 			box.innerHTML = '';
 			if (!list.length) {
-				box.appendChild(E('div', { style: 'padding:10px;opacity:.6;text-align:center' }, emptyText));
+				box.appendChild(E('div', { class: 'akd-empty' }, emptyText));
 				return;
 			}
+			var tbody = E('tbody');
 			for (var i = 0; i < list.length; i++) {
 				(function(item, idx) {
 					var active = Number(activeId) === Number(item.id);
 					var sub = subOf(item);
-					var row = E('div', {
-						class: 'akd-pick-row',
-						style: 'display:flex;align-items:center;gap:8px;padding:5px 8px;cursor:pointer;' +
-							'border-radius:3px;font-size:12px;line-height:1.3;' +
-							'background:' + (active ? 'rgba(0,128,255,.18)' : (idx % 2 ? 'rgba(127,127,127,.05)' : 'transparent')) + ';' +
-							'border-left:3px solid ' + (active ? '#0a84ff' : 'transparent') + ';',
+					var row = E('tr', {
+						class: 'akd-pick-row' + (active ? ' selected' : ''),
 						click: function(ev) { ev.preventDefault(); onPick(item); }
 					}, [
-						E('span', { style: 'opacity:.45;min-width:24px;text-align:right;font-variant-numeric:tabular-nums' }, String(idx + 1)),
-						E('span', { style: 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' +
-							(active ? 'font-weight:600;color:#0a84ff' : '') }, labelOf(item)),
-						sub ? E('span', { style: 'opacity:.55;white-space:nowrap' }, sub) : null
+						E('td', { class: 'akd-col-idx' }, String(idx + 1)),
+						E('td', { class: 'akd-col-name' }, labelOf(item)),
+						E('td', { class: 'akd-col-sub' }, sub || '')
 					]);
-					row.onmouseover = function() { if (!active) this.style.background = 'rgba(127,127,127,.13)'; };
-					row.onmouseout = function() { if (!active) this.style.background = (idx % 2 ? 'rgba(127,127,127,.05)' : 'transparent'); };
-					box.appendChild(row);
+					tbody.appendChild(row);
 				})(list[i], i);
 			}
+			box.appendChild(E('table', { class: 'cbi-section-table akd-pick-table' }, [
+				E('thead', {}, E('tr', {}, [
+					E('th', { class: 'akd-col-idx' }, '#'),
+					E('th', { class: 'akd-col-name' }, '名称'),
+					E('th', { class: 'akd-col-sub' }, '信息')
+				])),
+				tbody
+			]));
 		}
 
 		/* ---------- 服务状态 / 登录状态 ---------- */
@@ -940,12 +923,11 @@ return view.extend({
 				notify('端口必须是数字', 'danger');
 				return;
 			}
-			return callUciSet(CFG, SEC, 'listen_port', p)
-				.then(function() { return callUciSet(CFG, SEC, 'socks_port', s); })
-				.then(function() { return callUciSet(CFG, SEC, 'enable_socks', socksInputEnable.checked ? '1' : '0'); })
-				.then(function() { return callUciSet(CFG, SEC, 'debug', debugInput.checked ? '1' : '0'); })
-				.then(function() { return callUciCommit(CFG); })
-				.then(function() { return callUciApply(false); })
+			uci.set(CFG, SEC, 'listen_port', p);
+			uci.set(CFG, SEC, 'socks_port', s);
+			uci.set(CFG, SEC, 'enable_socks', socksInputEnable.checked ? '1' : '0');
+			uci.set(CFG, SEC, 'debug', debugInput.checked ? '1' : '0');
+			return uci.save()
 				.then(function() {
 					self.port = parseInt(p, 10) || 8080;
 					notify('配置已保存，正在重启 akd…');
@@ -959,6 +941,68 @@ return view.extend({
 			class: 'cbi-button cbi-button-apply',
 			click: function(ev) { ev.preventDefault(); saveConfig(); }
 		}, '保存并应用');
+
+		/* ---------- LuCI 原生外观：标签页 + 弹窗 + 表单行 ---------- */
+		/* 标签栏：用 LuCI 标准 cbi-tab / cbi-tabmenu 语义类，切换只切显示，
+		 * 所有面板在 render 时一次性构建，避免重复挂载定时器。 */
+		var tabPanes = {};
+		var tabLinks = {};
+		function switchTab(name) {
+			for (var k in tabPanes) {
+				if (!tabPanes.hasOwnProperty(k)) continue;
+				tabPanes[k].style.display = (k === name) ? '' : 'none';
+				tabLinks[k].classList.toggle('cbi-tab-active', k === name);
+			}
+			if (name === 'log') refreshLog();
+		}
+		function tabMenu(tabs) {
+			var menu = E('div', { class: 'cbi-tabmenu akd-tabmenu' });
+			for (var i = 0; i < tabs.length; i++) {
+				(function(key, title) {
+					var link = E('button', {
+						type: 'button',
+						class: 'cbi-tab akd-tab' + (i === 0 ? ' cbi-tab-active' : ''),
+						click: function(ev) { ev.preventDefault(); switchTab(key); }
+					}, title);
+					tabLinks[key] = link;
+					menu.appendChild(link);
+				})(tabs[i][0], tabs[i][1]);
+			}
+			return menu;
+		}
+		function pane(key, children) {
+			var p = E('div', { class: 'akd-pane' }, children);
+			tabPanes[key] = p;
+			return p;
+		}
+		/* 表单行：LuCI cbi-value 语义（标题列 + 控件列），标签与控件严格对齐 */
+		function field(title, control, descr) {
+			var fieldEl = E('div', { class: 'cbi-value' }, [
+				E('label', { class: 'cbi-value-title' }, title),
+				E('div', { class: 'cbi-value-field' }, [
+					control,
+					descr ? E('div', { class: 'cbi-value-description' }, descr) : null
+				])
+			]);
+			return fieldEl;
+		}
+		function section(title, children) {
+			return E('div', { class: 'cbi-section' }, [
+				E('h3', { class: 'cbi-section-title' }, title),
+				E('div', { class: 'cbi-section-node' }, children)
+			]);
+		}
+		/* 选择列表区块：标题行 + 检索框 + 表格容器 */
+		function pickBlock(title, searchBox, refreshBtn, box, tip) {
+			return E('div', { class: 'akd-pick-block' }, [
+				E('div', { class: 'akd-pick-head' }, [
+					E('strong', {}, title),
+					E('span', { class: 'akd-pick-tools' }, [ searchBox, refreshBtn ])
+				]),
+				tip ? E('div', { class: 'cbi-value-description akd-pick-tip' }, tip) : null,
+				box
+			]);
+		}
 
 		/* ---------- 初始加载 ---------- */
 		fs.stat(AUTOSTART).then(function() {
@@ -974,90 +1018,107 @@ return view.extend({
 		refreshAll();
 		setupAuto(true);
 
-		/* 紧凑辅助：字段行（label + 控件），去掉冗长的 cbi-value-description */
-		function field(title, control) {
-			return E('div', { style: 'display:flex;align-items:center;gap:8px;margin:4px 0' }, [
-				E('span', { style: 'min-width:64px;opacity:.7;font-size:12px' }, title),
-				control
-			]);
-		}
-		function section(title, children, collapsed) {
-			var body = E('div', { style: 'padding:10px 12px' }, children);
-			if (!collapsed) {
-				return E('div', { class: 'cbi-section', style: 'margin-bottom:10px' }, [
-					E('h3', { style: 'margin:0;padding:8px 12px;font-size:14px' }, title), body
-				]);
-			}
-			return E('details', { class: 'cbi-section', style: 'margin-bottom:10px' }, [
-				E('summary', { style: 'cursor:pointer;padding:8px 12px;font-weight:600;font-size:14px' }, title),
-				body
-			]);
-		}
+		/* 内嵌样式：本页自有类（akd-*）全部走 LuCI 主题变量，深浅色主题自适应。
+		 * 不写死前景/背景色，保证与 OpenWrt/LuCI 原生控件观感一致。 */
+		var akdStyle = E('style', {}, [
+			'.akd-map{max-width:1080px}',
+			'.akd-head{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:8px}',
+			'.akd-head h2{margin:0}',
+			'.akd-tabmenu{margin-bottom:12px}',
+			'.akd-pane>.cbi-section{margin-bottom:12px}',
+			'.akd-pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:var(--background-color-secondary,#eee)}',
+			'.akd-grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}',
+			'@media(max-width:760px){.akd-grid2{grid-template-columns:1fr}}',
+			'.akd-col{min-width:0}',
+			'.akd-inline{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+			'.akd-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px}',
+			'.akd-inline-check{display:inline-flex;align-items:center;gap:4px;margin-left:8px}',
+			'.akd-autostart{margin-top:8px}',
+			'.akd-pick-block{margin-bottom:10px}',
+			'.akd-pick-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px}',
+			'.akd-pick-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+			'.akd-pick-tip{margin:0 0 4px}',
+			'.akd-pick-table{width:100%;table-layout:fixed;border-collapse:collapse}',
+			'.akd-pick-table th,.akd-pick-table td{padding:4px 8px;border-bottom:1px solid var(--border-color,#ddd);text-align:left}',
+			'.akd-pick-table thead th{font-size:12px;opacity:.7}',
+			'.akd-pick-table .akd-col-idx{width:34px;text-align:right;opacity:.5;font-variant-numeric:tabular-nums}',
+			'.akd-pick-table .akd-col-sub{width:42%;opacity:.7;font-size:12px}',
+			'.akd-pick-row{cursor:pointer}',
+			'.akd-pick-row:hover td{background:var(--background-color-secondary,#f4f4f4)}',
+			'.akd-pick-row.selected td{background:var(--background-color-primary,#e8f2ff);font-weight:600}',
+			'.akd-empty{padding:12px;text-align:center;opacity:.6}'
+		].join('\n'));
 
-		return E('div', { class: 'cbi-map', style: 'max-width:1080px' }, [
-			/* 顶部标题 + 紧凑状态徽章条 */
-			E('div', { style: 'display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px' }, [
-				E('h2', { style: 'margin:0' }, 'AK 加速器'),
+		/* ---------- 页面组装：LuCI 原生标签页 ---------- */
+		return E('div', { class: 'cbi-map akd-map' }, [
+			akdStyle,
+			/* 标题 + 状态徽章 */
+			E('div', { class: 'akd-head' }, [
+				E('h2', {}, 'AK 加速器'),
 				runEl,
 				loginBadgeEl
 			]),
 
-			/* 一行操作条：服务启停 / 时长 / 登录校验 / 控制台 */
-			E('div', { class: 'cbi-section', style: 'padding:8px 12px;margin-bottom:10px' }, [
-				E('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center' }, [
-					startBtn, stopBtn, restartBtn, openBtn,
-					E('span', { style: 'width:1px;height:18px;background:rgba(127,127,127,.3);margin:0 2px' }),
-					checkLoginBtn, loginRefreshBtn, timingStartBtn, timingStopBtn
-				]),
-				E('div', { style: 'margin-top:6px;font-size:12px;opacity:.75' }, [
-					acctEl,
-					E('label', { style: 'margin-left:12px' }, [ autoInput, ' 开机自启' ])
-				])
-			]),
+			tabMenu([ [ 'accel', '加速面板' ], [ 'service', '服务与设置' ], [ 'log', '运行日志' ] ]),
 
-			/* 加速控制：选择链（设备/游戏/区服/节点）+ 状态启停 */
-			section('加速控制', [
-				E('div', { style: 'display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px' }, [
-					/* 左列：设备 + 游戏 */
-					E('div', {}, [
-						field('设备', E('span', {}, [ devSelect, ' ', devRefreshBtn ])),
-						E('div', { style: 'font-size:12px;opacity:.7;margin:2px 0 8px' }, devInfo),
-						field('游戏', E('span', {}, [ gameSearch, ' ', gameRefreshBtn ])),
-						gameBox
-					]),
-					/* 右列：线路 + 区服 + 节点 */
-					E('div', {}, [
-						field('线路', lineSelect),
-						field('区服', areaSearch),
-						areaBox,
-						field('节点', E('span', {}, [ nodeSearch, ' ', probeBtn ])),
-						nodeBox
+			/* ===== 标签页 1：加速面板 ===== */
+			pane('accel', [
+				section('账号与时长', [ acctEl ]),
+				section('选择加速目标', [
+					E('div', { class: 'akd-grid2' }, [
+						/* 左列 */
+						E('div', { class: 'akd-col' }, [
+							field('加速设备', E('div', { class: 'akd-inline' }, [ devSelect, devRefreshBtn ]),
+								'加速时需指定一台内网设备。'),
+							devInfo,
+							pickBlock('加速游戏', gameSearch, gameRefreshBtn, gameBox, null)
+						]),
+						/* 右列 */
+						E('div', { class: 'akd-col' }, [
+							field('线路', lineSelect),
+							pickBlock('区服', areaSearch, null, areaBox, null),
+							pickBlock('节点', nodeSearch, probeBtn, nodeBox, null)
+						])
 					])
 				]),
-				E('div', { style: 'border-top:1px solid rgba(127,127,127,.2);margin-top:10px;padding-top:8px' }, [
+				section('加速状态', [
 					accelStatusEl,
 					accelMetricsEl,
-					E('div', { style: 'margin-top:6px;display:flex;gap:6px;align-items:center' }, [
+					E('div', { class: 'cbi-page-actions akd-actions' }, [
 						accelStartBtn, accelStopBtn, accelRefreshBtn,
-						E('label', { style: 'margin-left:8px;font-size:12px' }, [ autoChk, ' 自动刷新' ])
+						E('label', { class: 'akd-inline-check' }, [ autoChk, ' 自动刷新' ])
 					])
 				])
 			]),
 
-			/* 基础设置（折叠） */
-			section('基础设置', [
-				field('Web 端口', portInput),
-				field('SOCKS5 端口', socksInput),
-				field('启用 SOCKS5', socksInputEnable),
-				field('调试日志', debugInput),
-				E('div', { class: 'cbi-page-actions', style: 'margin-top:8px' }, saveBtn)
-			], true),
+			/* ===== 标签页 2：服务与设置 ===== */
+			pane('service', [
+				section('服务控制', [
+					E('div', { class: 'akd-actions' }, [
+						startBtn, stopBtn, restartBtn, openBtn,
+						checkLoginBtn, loginRefreshBtn,
+						timingStartBtn, timingStopBtn
+					]),
+					E('div', { class: 'akd-autostart' }, [
+						E('label', {}, [ autoInput, ' 开机自启' ])
+					])
+				]),
+				section('基础设置', [
+					field('Web 端口', portInput, 'akd 内置 Web 控制台监听端口。'),
+					field('SOCKS5 端口', socksInput, '本地 SOCKS5 代理端口。'),
+					field('启用 SOCKS5', socksInputEnable),
+					field('调试日志', debugInput, '开启后日志更详细（可在“运行日志”查看）。'),
+					E('div', { class: 'cbi-page-actions akd-actions' }, saveBtn)
+				])
+			]),
 
-			/* 运行日志（折叠） */
-			section('运行日志', [
-				E('div', { style: 'margin-bottom:6px' }, [ logBtn, ' ', logAutoBtn ]),
-				logEl
-			], true)
+			/* ===== 标签页 3：运行日志 ===== */
+			pane('log', [
+				section('akd 运行日志', [
+					E('div', { class: 'akd-actions' }, [ logBtn, logAutoBtn ]),
+					logEl
+				])
+			])
 		]);
 	},
 

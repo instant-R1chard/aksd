@@ -14,6 +14,11 @@ CACHE_DIR=/tmp/akd
 start_service() {
     . /lib/functions.sh
 
+    # 覆盖升级时 uci-defaults 不会重跑；rpcd 也不会自动感知 acl.d 变化。
+    # 主动 reload 一次，确保 luci-app-akd 的新 ACL（尤其 write.uci 的 "*"）
+    # 立即生效，否则 LuCI 保存配置会返回 -32002 Access denied。
+    /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+
     local port socks enable_socks debug cache_dir pic_cache_mb
     local enable_split enable_dns lan_iface dns_port dns_domains
     config_load akd

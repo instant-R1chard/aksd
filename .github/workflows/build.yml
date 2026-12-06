@@ -314,11 +314,11 @@ jobs:
           set -euo pipefail
           if [ "${{ github.ref_type }}" = "tag" ]; then
             TAG="${{ github.ref_name }}"
-            PRERELEASE=""
+            PRERELEASE="false"
             TITLE="$TAG"
           else
             TAG="snapshot-${{ github.run_number }}"
-            PRERELEASE="--prerelease"
+            PRERELEASE="true"
             TITLE="snapshot-${{ github.run_number }} (${{ github.sha }})"
           fi
 
@@ -328,10 +328,37 @@ jobs:
             exit 1
           fi
 
-          # snapshot release 每次构建都是全新产物；先清理可能残留的同名 release，
-          # 再统一走 create，避免 gh release upload 命中 stale upload_url 后 404。
-          gh release delete "$TAG" --yes >/dev/null 2>&1 || true
-          gh release create "$TAG" "${FILES[@]}" \
-            --title "$TITLE" --generate-notes \
-            --target "${{ github.sha }}" $PRERELEASE
-          echo "已创建 Release $TAG"
+          # 直接调 GitHub API 创建 release + 逐个上传 asset。
+          # 不用 gh release create：gh 在 asset 上传失败后会回滚删除 release，
+          # 且旧 upload_url 会命中 404；分步调用可精确定位每一步的状态码。
+          API="https://api.github.com/repos/${{ github.repository }}"
+          AUTH="Authorization: Bearer ${GH_TOKEN}"
+          ACCEPT="Accept: application/vnd.github+json"
+
+          # 清理可能残留的同名 release（tag 保留无妨）
+          curl -sS -H "$AUTH" -H "$ACCEPT" -X DELETE \
+            "$API/releases/tags/$TAG" >/dev/null 2>&1 || true
+
+          PAYLOAD=$(printf '{"tag_name":"%s","name":"%s","target_commitish":"%s","prerelease":%s,"generate_release_notes":true}' \
+            "$TAG" "$TITLE" "${{ github.sha }}" "$PRERELEASE")
+          CREATE=$(curl -sS -H "$AUTH" -H "$ACCEPT" -H "Content-Type: application/json" \
+            -X POST "$API/releases" -d "$PAYLOAD")
+          RID=$(printf '%s' "$CREATE" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')
+          UURL=$(printf '%s' "$CREATE" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("upload_url","").split("{")[0])')
+          if [ -z "$RID" ] || [ -z "$UURL" ]; then
+            echo "::error::创建 Release 失败: $CREATE"
+            exit 1
+          fi
+          echo "已创建 Release $TAG (id=$RID)"
+
+          for f in "${FILES[@]}"; do
+            name=$(basename "$f")
+            code=$(curl -sS -H "$AUTH" -H "Content-Type: application/octet-stream" \
+              --data-binary @"$f" -o /dev/null -w "%{http_code}" "${UURL}?name=${name}")
+            echo "  upload $name -> HTTP $code"
+            if [ "$code" != "201" ] && [ "$code" != "200" ]; then
+              echo "::error::上传 $name 失败 (HTTP $code)"
+              exit 1
+            fi
+          done
+          echo "Release $TAG 发布完成（${#FILES[@]} 个文件）"
