@@ -468,6 +468,27 @@ static json_object *devices_payload(akd_ctx_t *ctx)
     return data;
 }
 
+/* 账号掩码：本 API 监听 0.0.0.0:8080，局域网可达，完整手机号属于敏感信息，
+ * 绝不能原样返回。手机号保留前 3 后 4，其他账号保留前 2 后 2；已掩码的原样返回。 */
+static const char *mask_account(const char *in, char *out, size_t out_size)
+{
+    if (!in || !*in) {
+        return "";
+    }
+    if (strchr(in, '*')) {
+        return in; /* 服务端 nick 通常已是 139****5974 */
+    }
+    size_t n = strlen(in);
+    if (n == 11 && in[0] == '1') {
+        snprintf(out, out_size, "%.3s****%.4s", in, in + 7);
+    } else if (n > 6) {
+        snprintf(out, out_size, "%.2s****%.2s", in, in + n - 2);
+    } else {
+        snprintf(out, out_size, "%s", in);
+    }
+    return out;
+}
+
 static json_object *build_status(akd_ctx_t *ctx)
 {
     /* 账户身份取原子快照：写接口不再和读接口共用同一把大锁，
@@ -485,7 +506,10 @@ static json_object *build_status(akd_ctx_t *ctx)
     json_object_object_add(root, "session", akd_session_json(ctx));
 
     json_object *acct = json_object_new_object();
-    json_object_object_add(acct, "account", json_object_new_string(acct_s.account));
+    /* API 监听 0.0.0.0，局域网可达：账号一律掩码后返回，杜绝完整手机号泄露 */
+    char masked_account[64] = {0};
+    json_object_object_add(acct, "account",
+        json_object_new_string(mask_account(acct_s.account, masked_account, sizeof(masked_account))));
     json_object_object_add(acct, "nick", json_object_new_string(acct_s.nick));
     json_object_object_add(acct, "uid", json_object_new_string(acct_s.uid));
     json_object_object_add(acct, "vip_expire", json_object_new_string(acct_s.vip_expire));

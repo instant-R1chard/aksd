@@ -104,6 +104,17 @@ function esc(s) {
 		.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+/* 账号展示一律掩码：后端 nick 通常已是 139****5974 形式，
+ * 即使误拿到完整手机号也在前端兜底掩码，绝不把明文拼进页面。 */
+function maskAccount(s) {
+	var v = String(s == null ? '' : s);
+	if (!v) return '';
+	if (v.indexOf('*') >= 0) return v;                 // 已是掩码形式
+	if (/^1\d{10}$/.test(v)) return v.slice(0, 3) + '****' + v.slice(-4);
+	if (v.length > 6) return v.slice(0, 2) + '****' + v.slice(-2);
+	return v;
+}
+
 /* 后端游戏列表是「分组 → 二级分组 → game_list」的嵌套结构，
  * 这里递归摊平成 { id, name, keywords } 供检索/选择使用。 */
 function collectGames(node, out, seen) {
@@ -199,7 +210,17 @@ return view.extend({
 				style: 'margin:6px 0;' + (isErr ? 'color:#c00;' : '')
 			}, text);
 			if (typeof ui.showModal === 'function') {
-				ui.showModal(title, content, { close: { label: '关闭' } });
+				/* LuCI/ui.showModal 签名：showModal(title, [内容元素...], 样式类)。
+				 * 之前传的是单个元素 + options 对象，参数类型不对导致弹窗静默失败。
+				 * 关闭按钮显式调用 ui.hideModal()。 */
+				var closeBtn = E('button', {
+					'class': 'btn cbi-button-action',
+					click: function() { ui.hideModal(); }
+				}, '关闭');
+				ui.showModal(title, [
+					content,
+					E('div', { 'class': 'right' }, [ closeBtn ])
+				], 'cbi-modal');
 			} else {
 				ui.addNotification(null, E('p', {}, text), type || null);
 			}
@@ -790,9 +811,11 @@ return view.extend({
 			}
 			loginBadgeEl.innerHTML = '登录状态：<b style="color:' + color + '">' + badge + '</b>';
 
+			/* 只展示掩码账号，绝不把完整手机号拼进页面（敏感信息泄露）。
+			 * 后端 status 也返回掩码 account，这里前端再做一层兜底。 */
+			var shownAccount = a.nick || a.account;
 			var rows = [
-				'账号：<b>' + esc(a.nick || a.account || '已登录') + '</b>' +
-					(a.account ? '（' + esc(a.account) + '）' : ''),
+				'账号：<b>' + esc(shownAccount ? maskAccount(shownAccount) : '已登录') + '</b>',
 				'剩余时长：<b>' + fmtDuration(a.left_minute) + '</b>',
 				'计时：' + (a.timing ? '<b style="color:#0a0">运行中</b>' : '<b style="color:#c80">已暂停</b>'),
 				'会话说明：' + esc(reason || tip)

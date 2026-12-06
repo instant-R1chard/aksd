@@ -157,8 +157,9 @@ int akd_accel_verify(akd_ctx_t *ctx, int game_id, int area_id, int node_id,
 
     char err[AKD_STR] = {0};
     json_object *root = NULL;
-    akd_log(ctx, "[verify] 请求 url=%s appType=%d body=%s", ctx->cfg.url_verify,
-            app_type, json_object_to_json_string(req));
+    /* 请求体含 token/账户凭据，绝不写进日志；只记排障必需的非敏感字段。 */
+    akd_log(ctx, "[verify] 请求 url=%s appType=%d game=%d area=%d node=%d（凭据已隐去）",
+            ctx->cfg.url_verify, app_type, game_id, area_id, node_id);
     int rc = akd_api_call(ctx, "POST", ctx->cfg.url_verify, req, &root, err, sizeof(err));
     json_object_put(req);
     if (rc != 0) {

@@ -59,7 +59,8 @@ int akd_session_load(akd_ctx_t *ctx)
     }
 
     json_object_put(root);
-    akd_log(ctx, "session loaded: account=%s logged_in=%d", ctx->acct.account, ctx->acct.logged_in);
+    /* 账号属于敏感信息，不写进日志（logread 可被局域网内任意用户读取） */
+    akd_log(ctx, "session loaded: logged_in=%d", ctx->acct.logged_in);
     return ctx->acct.logged_in ? 0 : -1;
 }
 

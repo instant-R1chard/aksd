@@ -102,7 +102,10 @@ void akd_config_defaults(akd_ctx_t *ctx)
      * 不是列表接口——此前节点列表为空/获取失败的直接根因。 */
     SET(url_nodes_server, "https://new-node.akspeedy.com/api/v1/node/server_to_node");
     SET(url_nodes_exip, "https://speed-ip.akspeedy.com/api/v1/yb_client/game_speed_ip");
-    SET(url_verify, "https://new-g-yb.akspeedy.com/api/v1/verify/accelerate");
+    /* verify 端点挂 auth 域名（Go wincore/config.go 已抓包验证）。
+     * 之前误写成 new-g-yb（游戏库域名），服务端返回 HTTP 404 body="404"，
+     * 前端只看到 code:-1；这是加速启动失败的直接根因。 */
+    SET(url_verify, "https://auth.akspeedy.com/api/v1/verify/accelerate");
     SET(url_report_start, "https://data-api.akspeedy.com/api/v1/send/start");
     SET(url_report_data, "https://data-api.akspeedy.com/api/v1/send/data_send");
     SET(url_report_stop, "https://data-api.akspeedy.com/api/v1/send/yb_stop_speed_data");

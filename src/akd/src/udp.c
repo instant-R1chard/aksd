@@ -480,8 +480,8 @@ int akd_udp_relay_init(akd_ctx_t *ctx)
         return -1;
     }
     if (token_from_password(ctx->accel.socks_pass, token) != 0) {
-        akd_log(ctx, "udp: UDP token 非法（verify 密码应为十进制数字）：%s",
-                ctx->accel.socks_pass);
+        /* 密码是 verify 下发的敏感凭据，绝不写进日志；只记失败事实 */
+        akd_log(ctx, "udp: UDP token 非法（verify 密码非十进制数字，内容已隐去）");
         return -1;
     }
     if (inet_pton(AF_INET, ctx->accel.node_ip, &node) != 1) {
