@@ -102,6 +102,136 @@ static json_object *build_node_request(akd_ctx_t *ctx, int game_id, int area_id,
     return req;
 }
 
+/* 客户端公网出口 IP（server_to_node 需要放进 host-ip 头）。
+ * 进程内缓存；取不到时返回空串——上游对空 host-ip 仍能返回节点，
+ * 只是按默认出口判区，不会导致列表失败。 */
+static char g_public_ip[64] = {0};
+
+static const char *public_ip(akd_ctx_t *ctx)
+{
+    if (g_public_ip[0]) {
+        return g_public_ip;
+    }
+    const char *urls[] = {
+        "https://api.ipify.org",
+        "https://ip.3322.net",
+        NULL
+    };
+    for (int i = 0; urls[i]; i++) {
+        char *out = NULL;
+        size_t len = 0;
+        long status = 0;
+        /* 裸下载（不带身份头），fail 静默 */
+        if (akd_http_fetch(ctx, urls[i], &out, &len, &status) == 0 && out) {
+            char cand[64] = {0};
+            snprintf(cand, sizeof(cand), "%s", out);
+            /* 去首尾空白 */
+            char *s = cand;
+            while (*s == ' ' || *s == '\n' || *s == '\r' || *s == '\t') s++;
+            char *e = s + strlen(s);
+            while (e > s && (e[-1] == ' ' || e[-1] == '\n' || e[-1] == '\r' || e[-1] == '\t')) e--;
+            *e = '\0';
+            free(out);
+            /* 简单 IPv4 合法性：四段点分十进制 */
+            int a = 0, b = 0, c = 0, d = 0;
+            if (sscanf(s, "%d.%d.%d.%d", &a, &b, &c, &d) == 4 &&
+                a > 0 && a < 256 && b >= 0 && b < 256 &&
+                c >= 0 && c < 256 && d >= 0 && d < 256) {
+                snprintf(g_public_ip, sizeof(g_public_ip), "%s", s);
+                return g_public_ip;
+            }
+        }
+        free(out);
+    }
+    return "";
+}
+
+/* server_to_node 响应：result.node_new.{one,two,three,four} 合并为节点数组；
+ * 兜底 result.node（虚拟节点形态）。对齐 Go pickServerToNode。 */
+static json_object *pick_server_to_node(json_object *root)
+{
+    json_object *res = akd_json_path(root, "result");
+    if (!res || !json_object_is_type(res, json_type_object)) {
+        return NULL;
+    }
+    json_object *out = json_object_new_array();
+    json_object *nn = akd_json_path(res, "node_new");
+    if (nn && json_object_is_type(nn, json_type_object)) {
+        const char *keys[] = {"one", "two", "three", "four", NULL};
+        for (int i = 0; keys[i]; i++) {
+            json_object *arr = akd_json_path(nn, keys[i]);
+            if (arr && json_object_is_type(arr, json_type_array)) {
+                int n = json_object_array_length(arr);
+                for (int j = 0; j < n; j++) {
+                    json_object_array_add(out, json_object_get(json_object_array_get_idx(arr, j)));
+                }
+            }
+        }
+    }
+    if (json_object_array_length(out) == 0) {
+        json_object *arr = akd_json_path(res, "node");
+        if (arr && json_object_is_type(arr, json_type_array)) {
+            int n = json_object_array_length(arr);
+            for (int j = 0; j < n; j++) {
+                json_object_array_add(out, json_object_get(json_object_array_get_idx(arr, j)));
+            }
+        }
+    }
+    if (json_object_array_length(out) == 0) {
+        json_object_put(out);
+        return NULL;
+    }
+    return out;
+}
+
+/* 归一化节点（对齐 Go normalizeNodes）：批处理端点只返回
+ * {node_name, delay, packet, node_ip_list}，需补出 node_id / node_ip / node_name。 */
+static void normalize_nodes(json_object *nodes)
+{
+    if (!nodes || !json_object_is_type(nodes, json_type_array)) {
+        return;
+    }
+    int n = json_object_array_length(nodes);
+    for (int i = 0; i < n; i++) {
+        json_object *m = json_object_array_get_idx(nodes, i);
+        if (!m || !json_object_is_type(m, json_type_object)) {
+            continue;
+        }
+        char tmp[AKD_STR] = {0};
+        akd_json_str(m, "node_id", tmp, sizeof(tmp));
+        if (!tmp[0]) akd_json_str(m, "id", tmp, sizeof(tmp));
+        if (!tmp[0]) akd_json_str(m, "nodeId", tmp, sizeof(tmp));
+        if (!tmp[0]) {
+            json_object_object_add(m, "node_id", json_object_new_int(i + 1));
+        }
+        tmp[0] = '\0';
+        akd_json_str(m, "node_ip", tmp, sizeof(tmp));
+        if (!tmp[0]) akd_json_str(m, "ip", tmp, sizeof(tmp));
+        if (!tmp[0]) {
+            json_object *list = akd_json_path(m, "node_ip_list");
+            if (list && json_object_is_type(list, json_type_array) &&
+                json_object_array_length(list) > 0) {
+                json_object *first = json_object_array_get_idx(list, 0);
+                const char *s = json_object_get_string(first);
+                if (s && *s) {
+                    json_object_object_add(m, "node_ip", json_object_new_string(s));
+                }
+            }
+        }
+        tmp[0] = '\0';
+        akd_json_str(m, "node_name", tmp, sizeof(tmp));
+        if (!tmp[0]) akd_json_str(m, "name", tmp, sizeof(tmp));
+        if (!tmp[0]) {
+            tmp[0] = '\0';
+            akd_json_str(m, "node_ip", tmp, sizeof(tmp));
+            if (!tmp[0]) akd_json_str(m, "ip", tmp, sizeof(tmp));
+            if (tmp[0]) {
+                json_object_object_add(m, "node_name", json_object_new_string(tmp));
+            }
+        }
+    }
+}
+
 /* 响应中的节点数组可能位于 data、data.node_list、result 等位置 */
 static json_object *pick_node_array(json_object *root)
 {
@@ -141,19 +271,50 @@ int akd_node_list(akd_ctx_t *ctx, int game_id, int area_id, int exip,
 
     char err[AKD_STR] = {0};
     json_object *root = NULL;
-    json_object *req = build_node_request(ctx, game_id, area_id, exip);
-    int rc = akd_api_call(ctx, "POST", ctx->cfg.url_nodes, req, &root, err, sizeof(err));
-    json_object_put(req);
+    json_object *nodes = NULL;
+    int rc = -1;
 
-    if (rc != 0) {
-        akd_log(ctx, "node primary failed: %s (try alt)", err);
-        json_object *req2 = build_node_request(ctx, game_id, area_id, exip);
-        rc = akd_api_call(ctx, "POST", ctx->cfg.url_nodes_alt, req2, &root, err, sizeof(err));
-        json_object_put(req2);
+    if (!exip) {
+        /* 普通线路：server_to_node（Go 版已验证契约）。
+         * body {game_id, server_id} + host-ip 头=客户端公网 IP，
+         * 响应 result.node_new.{one,two,three,four}，code==1 + msg=="success"。
+         * 403"请重新登录"是会话问题（多端互踢）——akd_api_call 已标记 session，
+         * 这里回吐缓存而不是把详情页弄空。 */
+        json_object *req = json_object_new_object();
+        json_object_object_add(req, "game_id", json_object_new_int(game_id));
+        json_object_object_add(req, "server_id", json_object_new_int(area_id));
+        char hip[96];
+        snprintf(hip, sizeof(hip), "host-ip: %s", public_ip(ctx));
+        const char *extra[] = { hip, NULL };
+        rc = akd_api_call_h(ctx, "POST", ctx->cfg.url_nodes_server, req,
+                            extra, &root, err, sizeof(err));
+        json_object_put(req);
+        if (rc == 0 && root) {
+            nodes = pick_server_to_node(root);
+        }
+        if (rc != 0) {
+            akd_log(ctx, "server_to_node failed: %s (fallback cache)", err);
+        }
+    } else {
+        /* 独享IP线路：game_speed_ip（过期会员仍可用），走完整身份字段 */
+        json_object *req = build_node_request(ctx, game_id, area_id, exip);
+        rc = akd_api_call(ctx, "POST", ctx->cfg.url_nodes_exip, req, &root, err, sizeof(err));
+        json_object_put(req);
+        if (rc != 0) {
+            akd_log(ctx, "game_speed_ip failed: %s (try alt)", err);
+            json_object *req2 = build_node_request(ctx, game_id, area_id, exip);
+            rc = akd_api_call(ctx, "POST", ctx->cfg.url_nodes_alt, req2, &root, err, sizeof(err));
+            json_object_put(req2);
+        }
+        if (rc == 0 && root) {
+            nodes = pick_node_array(root);
+        }
     }
 
-    if (rc != 0) {
-        /* 2) 上游失败：回吐过期缓存，别把详情页弄成空列表 */
+    json_object_put(root);
+
+    if (rc != 0 || !nodes) {
+        /* 2) 上游失败/结构异常：回吐过期缓存，别把详情页弄成空列表 */
         json_object *stale = node_cache_load(ctx, game_id, area_id, exip, 1);
         if (stale) {
             akd_log(ctx, "node list fallback to cache (game %d area %d exip %d)",
@@ -166,12 +327,7 @@ int akd_node_list(akd_ctx_t *ctx, int game_id, int area_id, int exip,
         return -1;
     }
 
-    json_object *nodes = pick_node_array(root);
-    json_object_put(root);
-    if (!nodes) {
-        copy_msg(msg, msg_size, "节点列表响应结构未知（无数组字段）");
-        return -1;
-    }
+    normalize_nodes(nodes);
     /* 3) 回源成功：落盘给下次用（引用计数留在调用方，这里只写不改所有权） */
     node_cache_save(ctx, game_id, area_id, exip, nodes);
     *out = nodes;

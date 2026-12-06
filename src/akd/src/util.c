@@ -240,7 +240,11 @@ void akd_log(akd_ctx_t *ctx, const char *fmt, ...)
     time_t now = time(NULL);
     struct tm tmv;
     localtime_r(&now, &tmv);
-    fprintf(stderr, "[%02d:%02d:%02d] %s\n",
+    /* 必须带 [akd] 前缀：OpenWrt 下 stdout/stderr 经 procd 进 syslog，
+     * LuCI 日志页用 `logread -e akd` 过滤。此前 debug 行只有 [HH:MM:SS]，
+     * 不带 akd 字样，全部被过滤掉——用户看到的现象就是"调试日志无法使用"。
+     * 启动/退出等关键行本就硬编码了 [akd]，故用户能看到它们而看不到 debug。 */
+    fprintf(stderr, "[akd][%02d:%02d:%02d] %s\n",
             tmv.tm_hour, tmv.tm_min, tmv.tm_sec, line);
 }
 

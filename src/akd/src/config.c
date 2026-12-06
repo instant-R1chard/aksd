@@ -95,6 +95,13 @@ void akd_config_defaults(akd_ctx_t *ctx)
     SET(url_game_detail, "https://new-g-yb.akspeedy.com/api/v1/game/client/detail");
     SET(url_nodes, "https://speed-ip.akspeedy.com/api/v1/yb_client/game_speed_ip_node");
     SET(url_nodes_alt, "https://new-node.akspeedy.com/api/v1/node/by_area_group_node");
+    /* 普通线路列表：反编译 AKKernel + Go 验证的契约。
+     * body {game_id, server_id} + host-ip 头=客户端公网 IP，
+     * 响应 result.node_new.{one,two,three,four}；code==1 + msg=="success"。
+     * 注意 url_nodes(game_speed_ip_node) 是按 node_name 查单节点延迟的刷新接口，
+     * 不是列表接口——此前节点列表为空/获取失败的直接根因。 */
+    SET(url_nodes_server, "https://new-node.akspeedy.com/api/v1/node/server_to_node");
+    SET(url_nodes_exip, "https://speed-ip.akspeedy.com/api/v1/yb_client/game_speed_ip");
     SET(url_verify, "https://new-g-yb.akspeedy.com/api/v1/verify/accelerate");
     SET(url_report_start, "https://data-api.akspeedy.com/api/v1/send/start");
     SET(url_report_data, "https://data-api.akspeedy.com/api/v1/send/data_send");
@@ -167,6 +174,8 @@ int akd_config_load(akd_ctx_t *ctx, const char *path)
     set_url_if(root, urls, "game_detail", "url_game_detail", ctx->cfg.url_game_detail, sizeof(ctx->cfg.url_game_detail));
     set_url_if(root, urls, "nodes", "url_nodes", ctx->cfg.url_nodes, sizeof(ctx->cfg.url_nodes));
     set_url_if(root, urls, "nodes_alt", "url_nodes_alt", ctx->cfg.url_nodes_alt, sizeof(ctx->cfg.url_nodes_alt));
+    set_url_if(root, urls, "nodes_server", "url_nodes_server", ctx->cfg.url_nodes_server, sizeof(ctx->cfg.url_nodes_server));
+    set_url_if(root, urls, "nodes_exip", "url_nodes_exip", ctx->cfg.url_nodes_exip, sizeof(ctx->cfg.url_nodes_exip));
     set_url_if(root, urls, "verify", "url_verify", ctx->cfg.url_verify, sizeof(ctx->cfg.url_verify));
     set_url_if(root, urls, "report_start", "url_report_start", ctx->cfg.url_report_start, sizeof(ctx->cfg.url_report_start));
     set_url_if(root, urls, "report_data", "url_report_data", ctx->cfg.url_report_data, sizeof(ctx->cfg.url_report_data));
@@ -220,6 +229,8 @@ int akd_config_save(akd_ctx_t *ctx, const char *path)
     json_object_object_add(root, "url_game_detail", json_object_new_string(ctx->cfg.url_game_detail));
     json_object_object_add(root, "url_nodes", json_object_new_string(ctx->cfg.url_nodes));
     json_object_object_add(root, "url_nodes_alt", json_object_new_string(ctx->cfg.url_nodes_alt));
+    json_object_object_add(root, "url_nodes_server", json_object_new_string(ctx->cfg.url_nodes_server));
+    json_object_object_add(root, "url_nodes_exip", json_object_new_string(ctx->cfg.url_nodes_exip));
     json_object_object_add(root, "url_verify", json_object_new_string(ctx->cfg.url_verify));
     json_object_object_add(root, "url_report_start", json_object_new_string(ctx->cfg.url_report_start));
     json_object_object_add(root, "url_report_data", json_object_new_string(ctx->cfg.url_report_data));

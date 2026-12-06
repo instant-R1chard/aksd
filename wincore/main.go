@@ -37,7 +37,7 @@ KernelVersion：内核版本号（与 C 版 include/akd.h 的 AKD_VERSION 保持
 
 	/api/status 的 version 字段报这个值，前端设置页直接展示，不在前端写死。
 */
-const KernelVersion = "0.0.1"
+const KernelVersion = "3.0.0"
 
 /* ---------------------------------------------------------------- 响应封装 */
 

@@ -230,6 +230,38 @@ return view.extend({
 			}, label);
 		}
 
+		/* 统一紧凑列表渲染：一行一条（序号 + 主标题 + 副信息），点击选中高亮。
+		 * 取代此前几百个黑色小按钮平铺——既长又丑，且没有视觉层级。 */
+		function renderPickList(box, list, activeId, labelOf, subOf, onPick, emptyText) {
+			box.innerHTML = '';
+			if (!list.length) {
+				box.appendChild(E('div', { style: 'padding:10px;opacity:.6;text-align:center' }, emptyText));
+				return;
+			}
+			for (var i = 0; i < list.length; i++) {
+				(function(item, idx) {
+					var active = Number(activeId) === Number(item.id);
+					var sub = subOf(item);
+					var row = E('div', {
+						class: 'akd-pick-row',
+						style: 'display:flex;align-items:center;gap:8px;padding:5px 8px;cursor:pointer;' +
+							'border-radius:3px;font-size:12px;line-height:1.3;' +
+							'background:' + (active ? 'rgba(0,128,255,.18)' : (idx % 2 ? 'rgba(127,127,127,.05)' : 'transparent')) + ';' +
+							'border-left:3px solid ' + (active ? '#0a84ff' : 'transparent') + ';',
+						click: function(ev) { ev.preventDefault(); onPick(item); }
+					}, [
+						E('span', { style: 'opacity:.45;min-width:24px;text-align:right;font-variant-numeric:tabular-nums' }, String(idx + 1)),
+						E('span', { style: 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' +
+							(active ? 'font-weight:600;color:#0a84ff' : '') }, labelOf(item)),
+						sub ? E('span', { style: 'opacity:.55;white-space:nowrap' }, sub) : null
+					]);
+					row.onmouseover = function() { if (!active) this.style.background = 'rgba(127,127,127,.13)'; };
+					row.onmouseout = function() { if (!active) this.style.background = (idx % 2 ? 'rgba(127,127,127,.05)' : 'transparent'); };
+					box.appendChild(row);
+				})(list[i], i);
+			}
+		}
+
 		/* ---------- 服务状态 / 登录状态 ---------- */
 		var runEl = E('p', { class: 'cbi-section-descr' }, '正在检测 akd 状态…');
 		var loginBadgeEl = E('div', {
@@ -480,22 +512,11 @@ return view.extend({
 				return !kw || String(g.name).toLowerCase().indexOf(kw) !== -1 ||
 					String(g.keywords || '').toLowerCase().indexOf(kw) !== -1;
 			});
-			gameBox.innerHTML = '';
-			if (!list.length) {
-				gameBox.textContent = S.games.length ? '没有匹配的游戏。' : '游戏列表为空，请点击「刷新游戏」。';
-				return;
-			}
-			for (var i = 0; i < list.length; i++) {
-				(function(g) {
-					var active = S.game && Number(S.game.id) === Number(g.id);
-					gameBox.appendChild(E('button', {
-						class: 'cbi-button ' + (active ? 'cbi-button-apply' : 'cbi-button-action'),
-						style: 'margin:2px 4px 2px 0;padding:2px 10px;font-size:12px',
-						title: g.keywords || g.name,
-						click: function(ev) { ev.preventDefault(); selectGame(g); }
-					}, g.name));
-				})(list[i]);
-			}
+			renderPickList(gameBox, list, S.game ? S.game.id : null,
+				function(g) { return g.name; },
+				function(g) { return g.keywords ? String(g.keywords).slice(0, 28) : ''; },
+				selectGame,
+				S.games.length ? '没有匹配的游戏。' : '游戏列表为空，请点击右侧「刷新」。');
 		}
 
 		function selectGame(g) {
@@ -547,9 +568,10 @@ return view.extend({
 				if (S.line === 'exip' && !(a.independent_ip_num > 0)) return false;
 				return true;
 			});
-			areaBox.innerHTML = '';
 			if (!list.length) {
-				areaBox.textContent = S.areas.length ? '没有匹配的区服。' : '该游戏暂无区服数据。';
+				areaBox.innerHTML = '';
+				areaBox.appendChild(E('div', { style: 'padding:10px;opacity:.6;text-align:center' },
+					S.areas.length ? '没有匹配的区服。' : '该游戏暂无区服数据。'));
 				S.area = null;
 				return;
 			}
@@ -562,15 +584,15 @@ return view.extend({
 			}
 			if (!target) target = list[0];
 			S.area = target;
-			for (var j = 0; j < list.length; j++) {
-				(function(a) {
-					areaBox.appendChild(E('button', {
-						class: 'cbi-button ' + (Number(a.id) === Number(target.id) ? 'cbi-button-apply' : 'cbi-button-action'),
-						style: 'margin:2px 4px 2px 0;padding:2px 10px;font-size:12px',
-						click: function(ev) { ev.preventDefault(); selectArea(a); }
-					}, a.name + (a.is_all_server === 1 ? '（全区服）' : '')));
-				})(list[j]);
-			}
+			renderPickList(areaBox, list, target.id,
+				function(a) { return a.name; },
+				function(a) {
+					var bits = [];
+					if (a.is_all_server === 1) bits.push('全区服');
+					if (a.independent_ip_num > 0) bits.push('独享×' + a.independent_ip_num);
+					return bits.join(' · ');
+				},
+				selectArea, '');
 		}
 
 		function selectArea(a) {
@@ -627,22 +649,15 @@ return view.extend({
 				return !kw || String(n.name).toLowerCase().indexOf(kw) !== -1 ||
 					String(n.ip).toLowerCase().indexOf(kw) !== -1;
 			});
-			nodeBox.innerHTML = '';
-			if (!list.length) {
-				nodeBox.textContent = S.nodes.length ? '没有匹配的节点。' : '该区服暂无节点数据。';
-				return;
-			}
-			for (var i = 0; i < list.length; i++) {
-				(function(n) {
-					var active = S.node && Number(S.node.id) === Number(n.id);
-					nodeBox.appendChild(E('button', {
-						class: 'cbi-button ' + (active ? 'cbi-button-apply' : 'cbi-button-action'),
-						style: 'margin:2px 4px 2px 0;padding:2px 10px;font-size:12px',
-						title: n.ip + (n.tcp_port ? ':' + n.tcp_port : ''),
-						click: function(ev) { ev.preventDefault(); selectNode(n); }
-					}, n.name + (n.delay ? ' (' + n.delay + 'ms)' : '')));
-				})(list[i]);
-			}
+			renderPickList(nodeBox, list, S.node ? S.node.id : null,
+				function(n) { return n.name; },
+				function(n) {
+					var bits = [ n.ip + (n.tcp_port ? ':' + n.tcp_port : '') ];
+					if (n.delay) bits.push(n.delay + 'ms');
+					return bits.join(' · ');
+				},
+				selectNode,
+				S.nodes.length ? '没有匹配的节点。' : '该区服暂无节点数据。');
 		}
 
 		function selectNode(n) {
@@ -959,121 +974,90 @@ return view.extend({
 		refreshAll();
 		setupAuto(true);
 
-		return E('div', { class: 'cbi-map' }, [
-			E('h2', {}, 'AK 加速器'),
+		/* 紧凑辅助：字段行（label + 控件），去掉冗长的 cbi-value-description */
+		function field(title, control) {
+			return E('div', { style: 'display:flex;align-items:center;gap:8px;margin:4px 0' }, [
+				E('span', { style: 'min-width:64px;opacity:.7;font-size:12px' }, title),
+				control
+			]);
+		}
+		function section(title, children, collapsed) {
+			var body = E('div', { style: 'padding:10px 12px' }, children);
+			if (!collapsed) {
+				return E('div', { class: 'cbi-section', style: 'margin-bottom:10px' }, [
+					E('h3', { style: 'margin:0;padding:8px 12px;font-size:14px' }, title), body
+				]);
+			}
+			return E('details', { class: 'cbi-section', style: 'margin-bottom:10px' }, [
+				E('summary', { style: 'cursor:pointer;padding:8px 12px;font-weight:600;font-size:14px' }, title),
+				body
+			]);
+		}
 
-			/* 服务状态 */
-			E('div', { class: 'cbi-section' }, [
-				E('h3', {}, '服务状态'),
+		return E('div', { class: 'cbi-map', style: 'max-width:1080px' }, [
+			/* 顶部标题 + 紧凑状态徽章条 */
+			E('div', { style: 'display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px' }, [
+				E('h2', { style: 'margin:0' }, 'AK 加速器'),
 				runEl,
-				E('p', { class: 'cbi-section-descr' }, [
-					timingStartBtn, ' ', timingStopBtn, ' ',
-					E('span', { style: 'opacity:.7;margin-left:6px' },
-						'免费时段（00:00-14:00）无需计时操作。')
+				loginBadgeEl
+			]),
+
+			/* 一行操作条：服务启停 / 时长 / 登录校验 / 控制台 */
+			E('div', { class: 'cbi-section', style: 'padding:8px 12px;margin-bottom:10px' }, [
+				E('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center' }, [
+					startBtn, stopBtn, restartBtn, openBtn,
+					E('span', { style: 'width:1px;height:18px;background:rgba(127,127,127,.3);margin:0 2px' }),
+					checkLoginBtn, loginRefreshBtn, timingStartBtn, timingStopBtn
 				]),
-				E('p', {}, [ startBtn, ' ', stopBtn, ' ', restartBtn, ' ', openBtn ]),
-				E('p', { class: 'cbi-section-descr' }, [
-					E('label', {}, [ autoInput, ' 开机自动启动' ])
+				E('div', { style: 'margin-top:6px;font-size:12px;opacity:.75' }, [
+					acctEl,
+					E('label', { style: 'margin-left:12px' }, [ autoInput, ' 开机自启' ])
 				])
 			]),
 
-			/* 登录状态 */
-			E('div', { class: 'cbi-section' }, [
-				E('h3', {}, '登录状态'),
-				loginBadgeEl,
-				acctEl,
-				E('p', { class: 'cbi-section-descr', style: 'margin-top:6px' }, [
-					checkLoginBtn, ' ', loginRefreshBtn, ' ',
-					E('span', { style: 'opacity:.7' },
-						'「校验登录状态」调用官方心跳，可识别会话有效/被踢/失效。')
+			/* 加速控制：选择链（设备/游戏/区服/节点）+ 状态启停 */
+			section('加速控制', [
+				E('div', { style: 'display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px' }, [
+					/* 左列：设备 + 游戏 */
+					E('div', {}, [
+						field('设备', E('span', {}, [ devSelect, ' ', devRefreshBtn ])),
+						E('div', { style: 'font-size:12px;opacity:.7;margin:2px 0 8px' }, devInfo),
+						field('游戏', E('span', {}, [ gameSearch, ' ', gameRefreshBtn ])),
+						gameBox
+					]),
+					/* 右列：线路 + 区服 + 节点 */
+					E('div', {}, [
+						field('线路', lineSelect),
+						field('区服', areaSearch),
+						areaBox,
+						field('节点', E('span', {}, [ nodeSearch, ' ', probeBtn ])),
+						nodeBox
+					])
+				]),
+				E('div', { style: 'border-top:1px solid rgba(127,127,127,.2);margin-top:10px;padding-top:8px' }, [
+					accelStatusEl,
+					accelMetricsEl,
+					E('div', { style: 'margin-top:6px;display:flex;gap:6px;align-items:center' }, [
+						accelStartBtn, accelStopBtn, accelRefreshBtn,
+						E('label', { style: 'margin-left:8px;font-size:12px' }, [ autoChk, ' 自动刷新' ])
+					])
 				])
 			]),
 
-			/* 加速控制面板 */
-			E('div', { class: 'cbi-section' }, [
-				E('h3', {}, '加速控制'),
+			/* 基础设置（折叠） */
+			section('基础设置', [
+				field('Web 端口', portInput),
+				field('SOCKS5 端口', socksInput),
+				field('启用 SOCKS5', socksInputEnable),
+				field('调试日志', debugInput),
+				E('div', { class: 'cbi-page-actions', style: 'margin-top:8px' }, saveBtn)
+			], true),
 
-				E('h4', {}, '1. 选择加速设备'),
-				E('div', { class: 'cbi-value' }, [
-					E('div', { class: 'cbi-value-field' }, [ devSelect, ' ', devRefreshBtn ]),
-					devInfo
-				]),
-
-				E('h4', {}, '2. 选择加速游戏'),
-				E('div', { class: 'cbi-value' }, [
-					E('div', { class: 'cbi-value-field' }, [ gameSearch, ' ', gameRefreshBtn ]),
-					gameBox
-				]),
-
-				E('h4', {}, '3. 选择区服与节点'),
-				E('div', { class: 'cbi-value' }, [
-					E('label', { class: 'cbi-value-title' }, '线路'),
-					E('div', { class: 'cbi-value-field' }, [ lineSelect ])
-				]),
-				E('div', { class: 'cbi-value' }, [
-					E('label', { class: 'cbi-value-title' }, '区服'),
-					E('div', { class: 'cbi-value-field' }, [ areaSearch, areaBox ])
-				]),
-				E('div', { class: 'cbi-value' }, [
-					E('label', { class: 'cbi-value-title' }, '节点'),
-					E('div', { class: 'cbi-value-field' }, [ nodeSearch, nodeBox, probeBtn ])
-				]),
-
-				E('h4', {}, '4. 加速状态与启停'),
-				accelStatusEl,
-				accelMetricsEl,
-				E('p', {}, [
-					accelStartBtn, ' ', accelStopBtn, ' ', accelRefreshBtn, ' ',
-					E('label', { style: 'margin-left:8px' }, [ autoChk, ' 自动刷新状态' ])
-				])
-			]),
-
-			/* 基础设置 */
-			E('div', { class: 'cbi-section' }, [
-				E('h3', {}, '基础设置'),
-				E('div', { class: 'cbi-value' }, [
-					E('label', { class: 'cbi-value-title' }, 'Web 控制台端口'),
-					E('div', { class: 'cbi-value-field' }, [
-						portInput,
-						E('div', { class: 'cbi-value-description' },
-							'akd 内置 Web/API 的监听端口，默认 8080。')
-					])
-				]),
-				E('div', { class: 'cbi-value' }, [
-					E('label', { class: 'cbi-value-title' }, '本地 SOCKS5 端口'),
-					E('div', { class: 'cbi-value-field' }, [
-						socksInput,
-						E('div', { class: 'cbi-value-description' },
-							'加速数据面的本地代理端口，默认 1080。')
-					])
-				]),
-				E('div', { class: 'cbi-value' }, [
-					E('label', { class: 'cbi-value-title' }, '启用 SOCKS5'),
-					E('div', { class: 'cbi-value-field' }, [
-						socksInputEnable,
-						E('div', { class: 'cbi-value-description' },
-							'关闭后仅提供 Web/API，不监听本地代理端口。')
-					])
-				]),
-				E('div', { class: 'cbi-value' }, [
-					E('label', { class: 'cbi-value-title' }, '调试日志'),
-					E('div', { class: 'cbi-value-field' }, [
-						debugInput,
-						E('div', { class: 'cbi-value-description' },
-							'开启后 akd 会把 HTTP 请求与接口响应写入系统日志。')
-					])
-				]),
-				E('div', { class: 'cbi-page-actions' }, saveBtn)
-			]),
-
-			/* 日志 */
-			E('div', { class: 'cbi-section' }, [
-				E('h3', {}, '运行日志'),
-				E('p', { class: 'cbi-section-descr' }, [
-					'来自 logread（过滤 akd）。', logBtn, ' ', logAutoBtn
-				]),
+			/* 运行日志（折叠） */
+			section('运行日志', [
+				E('div', { style: 'margin-bottom:6px' }, [ logBtn, ' ', logAutoBtn ]),
 				logEl
-			])
+			], true)
 		]);
 	},
 

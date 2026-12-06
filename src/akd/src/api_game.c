@@ -476,11 +476,10 @@ int akd_game_detail(akd_ctx_t *ctx, int game_id, json_object **out, char *msg, s
     }
     *out = NULL;
 
+    /* 官方 yb_new_detail 契约（Go gameServersDetail 验证）：body {"id": game_id}。
+     * 此前用 game_ids 数组 + game_id，上游对 detail 变体只认 id，导致区服为空。 */
     json_object *req = json_object_new_object();
-    json_object *ids = json_object_new_array();
-    json_object_array_add(ids, json_object_new_int(game_id));
-    json_object_object_add(req, "game_ids", ids);
-    json_object_object_add(req, "game_id", json_object_new_int(game_id));
+    json_object_object_add(req, "id", json_object_new_int(game_id));
 
     char err[AKD_STR] = {0};
     json_object *root = NULL;
@@ -552,10 +551,7 @@ static json_object *servers_from_detail(akd_ctx_t *ctx, int game_id)
     }
 
     json_object *req = json_object_new_object();
-    json_object *ids = json_object_new_array();
-    json_object_array_add(ids, json_object_new_int(game_id));
-    json_object_object_add(req, "game_ids", ids);
-    json_object_object_add(req, "game_id", json_object_new_int(game_id));
+    json_object_object_add(req, "id", json_object_new_int(game_id));
 
     json_object *root = NULL;
     if (akd_api_call(ctx, "POST", url, req, &root, err, sizeof(err)) != 0) {

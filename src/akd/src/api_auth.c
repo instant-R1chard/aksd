@@ -259,9 +259,17 @@ static int account_call(akd_ctx_t *ctx, const char *url, const char *what,
         return -1;
     }
 
+    /* 账户类/心跳类接口的 user_account 必须传 uid（官方 user_id）。
+     * Go 版 acctID() 实测定案：heartbeat 传 uid→200、传手机号→403；
+     * 传手机号会被服务端判"登录信息已失效"，这正是"刚登录就失效"的根因。
+     * uid 缺失时回退 account（兼容旧会话包尚未解析出 uid 的情况）。 */
+    akd_account_t acct;
+    akd_acct_snapshot(ctx, &acct);
+    const char *acct_id = acct.uid[0] ? acct.uid : acct.account;
+
     json_object *req = json_object_new_object();
-    json_object_object_add(req, "user_account", json_object_new_string(ctx->acct.account));
-    json_object_object_add(req, "login_token", json_object_new_string(ctx->acct.token));
+    json_object_object_add(req, "user_account", json_object_new_string(acct_id));
+    json_object_object_add(req, "login_token", json_object_new_string(acct.token));
     json_object_object_add(req, "guid", json_object_new_string(ctx->guid));
     json_object_object_add(req, "channel_number", json_object_new_int(atoi(ctx->cfg.channel_number)));
     json_object_object_add(req, "api_version", json_object_new_string(ctx->cfg.client_version));
@@ -329,6 +337,123 @@ int akd_auth_refresh(akd_ctx_t *ctx, char *msg, size_t msg_size)
 int akd_auth_heartbeat(akd_ctx_t *ctx, char *msg, size_t msg_size)
 {
     return account_call(ctx, ctx->cfg.url_account_heartbeat, "心跳失败", msg, msg_size);
+}
+
+/* ---------- token 免密续期（对齐 Go handlers.go renewToken / jwtExp） ---------- */
+
+/* base64url 解码（JWT payload 用 URL-safe 无填充变体）。
+ * 只解出 exp 所需的少量字节，out_cap 到顶即停。返回写入字节数。 */
+static size_t b64url_decode(const char *in, size_t in_len, unsigned char *out, size_t out_cap)
+{
+    size_t o = 0;
+    uint32_t acc = 0;
+    int bits = 0;
+    for (size_t i = 0; i < in_len && o < out_cap; i++) {
+        unsigned char c = (unsigned char)in[i];
+        int v;
+        if (c >= 'A' && c <= 'Z') v = c - 'A';
+        else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+        else if (c >= '0' && c <= '9') v = c - '0' + 52;
+        else if (c == '-' || c == '+') v = 62;
+        else if (c == '_' || c == '/') v = 63;
+        else if (c == '=') break;
+        else continue;
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out[o++] = (unsigned char)((acc >> bits) & 0xff);
+        }
+    }
+    return o;
+}
+
+time_t akd_jwt_exp(const char *token)
+{
+    if (!token || !*token) return 0;
+    const char *dot1 = strchr(token, '.');
+    if (!dot1) return 0;
+    const char *dot2 = strchr(dot1 + 1, '.');
+    if (!dot2) return 0;
+
+    size_t seg_len = (size_t)(dot2 - dot1 - 1);
+    if (seg_len == 0 || seg_len > 8192) return 0;
+    unsigned char *payload = malloc(seg_len + 1);
+    if (!payload) return 0;
+    size_t n = b64url_decode(dot1 + 1, seg_len, payload, seg_len);
+    payload[n < seg_len + 1 ? n : seg_len] = '\0';
+
+    /* payload 是 JSON，用 json-c 解析 exp 字段（比手写 strstr 稳） */
+    time_t exp = 0;
+    json_object *j = akd_json_parse((const char *)payload);
+    if (j) {
+        exp = (time_t)akd_json_long(j, "exp", 0);
+        json_object_put(j);
+    }
+    free(payload);
+    return exp;
+}
+
+/* pc/login 用存量 token 换发新 JWT（7 字段契约，对齐 Go pcLogin）。
+ * 新 token 在响应顶层 token 字段；expired token 会被服务端回显旧值，
+ * 因此只在确实拿到不同 token 时才写回。 */
+int akd_auth_renew_token(akd_ctx_t *ctx, char *msg, size_t msg_size)
+{
+    akd_account_t acct;
+    akd_acct_snapshot(ctx, &acct);
+    const char *tok = acct.token[0] ? acct.token : acct.last_token;
+    if (!tok[0]) {
+        copy_msg(msg, msg_size, "无存量 token，无法续期");
+        return -1;
+    }
+
+    json_object *req = json_object_new_object();
+    json_object_object_add(req, "af", json_object_new_int(atoi(ctx->cfg.app_flag)));
+    json_object_object_add(req, "channel_number", json_object_new_string(ctx->cfg.channel_number));
+    json_object_object_add(req, "cn", json_object_new_string(ctx->cfg.channel_number));
+    json_object_object_add(req, "ct", json_object_new_int(atoi(ctx->cfg.client_type)));
+    json_object_object_add(req, "cv", json_object_new_string(ctx->cfg.client_version));
+    json_object_object_add(req, "guid", json_object_new_string(ctx->guid));
+    json_object_object_add(req, "token", json_object_new_string(tok));
+
+    char err[AKD_STR] = {0};
+    json_object *root = NULL;
+    int rc = akd_api_call(ctx, "POST", ctx->cfg.url_pc_login, req, &root, err, sizeof(err));
+    json_object_put(req);
+    if (rc != 0) {
+        copy_msg(msg, msg_size, err[0] ? err : "续期请求失败");
+        akd_log(ctx, "renew token failed: %s", err);
+        return -1;
+    }
+
+    char new_token[AKD_STR] = {0};
+    akd_json_str(root, "token", new_token, sizeof(new_token));
+    if (!new_token[0]) {
+        json_object *data = unwrap_data(root);
+        akd_json_str(data, "token", new_token, sizeof(new_token));
+    }
+    json_object_put(root);
+
+    /* JWT 形态：两段点分（header.payload.signature） */
+    if (!new_token[0] || !strchr(new_token, '.')) {
+        copy_msg(msg, msg_size, "pc/login 未返回新 JWT");
+        return -1;
+    }
+    if (strcmp(new_token, tok) == 0) {
+        copy_msg(msg, msg_size, "token 未轮换（服务端回显旧值）");
+        return -1; /* 过期 token 回显，续期未发生 */
+    }
+
+    pthread_mutex_lock(&ctx->acct_lock);
+    snprintf(ctx->acct.token, sizeof(ctx->acct.token), "%s", new_token);
+    snprintf(ctx->acct.last_token, sizeof(ctx->acct.last_token), "%s", new_token);
+    ctx->session_state = AKD_SESS_OK;
+    ctx->session_reason[0] = '\0';
+    pthread_mutex_unlock(&ctx->acct_lock);
+    akd_session_save(ctx);
+    copy_msg(msg, msg_size, "token 已续期");
+    akd_log(ctx, "token 免密续期成功（pc/login 轮换新 JWT）");
+    return 0;
 }
 
 /*

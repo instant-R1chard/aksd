@@ -139,6 +139,13 @@ static struct curl_slist *build_headers(akd_ctx_t *ctx)
 int akd_http_request(akd_ctx_t *ctx, const char *method, const char *url,
                      const char *body, akd_http_resp_t *resp)
 {
+    return akd_http_request_h(ctx, method, url, body, NULL, resp);
+}
+
+int akd_http_request_h(akd_ctx_t *ctx, const char *method, const char *url,
+                       const char *body, const char *const *extra,
+                       akd_http_resp_t *resp)
+{
     memset(resp, 0, sizeof(*resp));
     if (!url || !*url) {
         return -1;
@@ -151,6 +158,13 @@ int akd_http_request(akd_ctx_t *ctx, const char *method, const char *url,
 
     curl_buf_t buf = {0};
     struct curl_slist *headers = build_headers(ctx);
+    /* 额外请求头（如 server_to_node 的 host-ip）。放在身份头之后，
+     * 同名头以最后一条为准（libcurl 行为）。 */
+    if (extra) {
+        for (int i = 0; extra[i]; i++) {
+            headers = curl_slist_append(headers, extra[i]);
+        }
+    }
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
@@ -296,8 +310,57 @@ static void pick_error(json_object *root, char *err, size_t err_size)
     }
 }
 
+/* 读 msg/info 里的字符串（成功判定要用 code==1 + msg=="success"） */
+static const char *api_msg(json_object *root)
+{
+    const char *keys[] = {"msg", "info", "message", NULL};
+    for (int i = 0; keys[i]; i++) {
+        json_object *v = NULL;
+        if (json_object_object_get_ex(root, keys[i], &v) && v &&
+            json_object_is_type(v, json_type_string)) {
+            const char *s = json_object_get_string(v);
+            if (s && *s) {
+                return s;
+            }
+        }
+    }
+    return "";
+}
+
+/* 从上游 403 识别多端互踢 / 登录失效（对齐 Go upstream.go markSessionFromError）。
+ * 仅当 body code==403 且本地确实登录时才改状态，避免网络抖动误判。 */
+static void mark_session_from_error(akd_ctx_t *ctx, long code, const char *msg)
+{
+    if (code != 403 || !ctx->acct.logged_in || !msg) {
+        return;
+    }
+    akd_session_state_t st;
+    const char *reason = NULL;
+    if (strstr(msg, "其他设备")) {
+        st = AKD_SESS_KICKED;
+        reason = "您的账号已在其他设备登录，请重新登录";
+    } else if (strstr(msg, "登录") && strstr(msg, "失效")) {
+        st = AKD_SESS_INVALID;
+        reason = "登录信息已失效，请重新登录";
+    } else if (strstr(msg, "登录") && strstr(msg, "重新登录")) {
+        st = AKD_SESS_INVALID;
+        reason = "登录状态已失效，请重新登录";
+    } else {
+        return; /* 业务类 403（如优惠券失效）不误判成掉线 */
+    }
+    akd_log(ctx, "session state -> %d (%s)", (int)st, reason);
+    akd_session_set(ctx, st, reason);
+}
+
 int akd_api_call(akd_ctx_t *ctx, const char *method, const char *url,
                  json_object *req, json_object **resp_out, char *err, size_t err_size)
+{
+    return akd_api_call_h(ctx, method, url, req, NULL, resp_out, err, err_size);
+}
+
+int akd_api_call_h(akd_ctx_t *ctx, const char *method, const char *url,
+                   json_object *req, const char *const *extra,
+                   json_object **resp_out, char *err, size_t err_size)
 {
     if (resp_out) {
         *resp_out = NULL;
@@ -308,7 +371,7 @@ int akd_api_call(akd_ctx_t *ctx, const char *method, const char *url,
 
     char *body = req ? strdup(json_object_to_json_string(req)) : NULL;
     akd_http_resp_t resp;
-    int rc = akd_http_request(ctx, method, url, body, &resp);
+    int rc = akd_http_request_h(ctx, method, url, body, extra, &resp);
     free(body);
     if (rc != 0) {
         if (err && err_size) {
@@ -337,24 +400,50 @@ int akd_api_call(akd_ctx_t *ctx, const char *method, const char *url,
     }
     json_object *data_obj = NULL;
     bool has_data = json_object_object_get_ex(root, "data", &data_obj) && data_obj;
-    /* 登录族接口（yb_login/*）用 errorcode==0 表示成功，其余接口用 code==200 */
+    /* 成功判定对齐 Go upstream.go apiCallH：
+     *  - 登录族（yb_login/*）errorcode==0
+     *  - verify/accelerate code==0 + password/user
+     *  - 批处理端点（server_to_node / game_speed_ip 等）code==1 + msg/info=="success"
+     *  - 常规接口 code==200
+     *  - 无 code 时用 success / data 兜底 */
     long errcode = akd_json_long(root, "errorcode", -1);
+    const char *msg = api_msg(root);
+    bool code1_success = (code == 1) &&
+        (strcmp(msg, "success") == 0);
+    json_object *pfield = NULL, *ufield = NULL;
+    bool code0_auth = (code == 0) &&
+        (json_object_object_get_ex(root, "password", &pfield) ||
+         json_object_object_get_ex(root, "user", &ufield));
     bool ok;
     if (errcode >= 0) {
         ok = (errcode == 0) && !(has_success && !success);
     } else if (code >= 0) {
-        ok = (code == 200) && !(has_success && !success);
+        ok = (code == 200 || code0_auth || code1_success) &&
+             !(has_success && !success);
     } else {
         ok = success || has_data;
     }
 
     if (!ok) {
         pick_error(root, err, err_size);
+        /* 403 会话失效标记：让 status.session 反映 kicked/invalid，
+         * 而不是只在 /api/account/check 主动校验时才更新（sticky 失效根因之一）。 */
+        mark_session_from_error(ctx, code, err ? err : "");
         akd_log(ctx, "API fail: %s -> %s (HTTP %ld) body=%.400s",
                 url, err ? err : "", resp.status, resp.body ? resp.body : "");
         json_object_put(root);
         akd_http_resp_free(&resp);
         return -1;
+    }
+
+    /* 自愈：任一次上游成功即说明 token 仍被接受，复位此前 403 留下的失效标记。
+     * 否则界面会一直挂"登录失效"，明明登录有效却每次刷新都提示（sticky）。 */
+    if (ctx->acct.logged_in) {
+        if (akd_session_get_state(ctx) != AKD_SESS_UNCHECKED &&
+            akd_session_get_state(ctx) != AKD_SESS_OK) {
+            akd_log(ctx, "session state -> ok (上游请求成功，复位)");
+            akd_session_set(ctx, AKD_SESS_OK, "");
+        }
     }
 
     if (resp_out) {

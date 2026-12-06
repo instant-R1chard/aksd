@@ -18,7 +18,7 @@
 
 /* 内核版本：前台设置页直接展示这个值（与 Go 版 main.go 的 KernelVersion 对齐）。
    升级二进制时只改这一处，前端不写死版本号。 */
-#define AKD_VERSION "0.0.1"
+#define AKD_VERSION "3.0.0"
 #define AKD_STR 256
 #define AKD_URL 512
 #define AKD_GAME_STAT_MAX 256   /* 逐游戏加速统计最多保留多少个游戏 */
@@ -75,8 +75,10 @@ typedef struct {
     char url_game_default[AKD_URL];
     char url_game_config[AKD_URL];
     char url_game_detail[AKD_URL];
-    char url_nodes[AKD_URL];
-    char url_nodes_alt[AKD_URL];
+    char url_nodes[AKD_URL];         /* 保留：历史刷新接口 game_speed_ip_node */
+    char url_nodes_alt[AKD_URL];     /* 保留：by_area_group_node */
+    char url_nodes_server[AKD_URL];  /* 普通线路列表：new-node/server_to_node（已验证） */
+    char url_nodes_exip[AKD_URL];    /* 独享IP线路列表：speed-ip/game_speed_ip */
     char url_verify[AKD_URL];
     char url_report_start[AKD_URL];
     char url_report_data[AKD_URL];
@@ -89,6 +91,7 @@ typedef struct {
     bool logged_in;
     char account[64];
     char token[AKD_STR];
+    char last_token[AKD_STR]; /* 登录时的初始 token 备份：心跳 403 清空 token 后仍可免密续期 */
     char uid[64];
     char user_id[64]; /* 服务端 user_id，vip_time 计时接口必填 */
     char nick[64];
@@ -258,6 +261,10 @@ typedef struct {
 void akd_http_resp_free(akd_http_resp_t *resp);
 int  akd_http_request(akd_ctx_t *ctx, const char *method, const char *url,
                       const char *body, akd_http_resp_t *resp);
+/* 带额外请求头的版本（server_to_node 需要 host-ip=客户端公网 IP）。
+ * extra 为 "Name: value" 形式，NULL 结尾的字符串数组；可为 NULL。 */
+int  akd_http_request_h(akd_ctx_t *ctx, const char *method, const char *url,
+                        const char *body, const char *const *extra, akd_http_resp_t *resp);
 /* 不带身份头的裸下载（封面图等二进制资源） */
 int  akd_http_fetch(akd_ctx_t *ctx, const char *url, char **out, size_t *out_len,
                     long *status);
@@ -269,6 +276,10 @@ void akd_http_cleanup_thread(void);
 /* 业务层封装：解析 code/success，返回 0 表示业务成功 */
 int  akd_api_call(akd_ctx_t *ctx, const char *method, const char *url,
                   json_object *req, json_object **resp, char *err, size_t err_size);
+/* 同上，可附加请求头（extra 为 "Name: value" 数组，NULL 结尾） */
+int  akd_api_call_h(akd_ctx_t *ctx, const char *method, const char *url,
+                    json_object *req, const char *const *extra,
+                    json_object **resp, char *err, size_t err_size);
 
 /* ---------------------------------------------------------------- gamepic */
 
@@ -310,6 +321,11 @@ int  akd_auth_qr_poll(akd_ctx_t *ctx, const char *ticket, char *state, size_t st
 int  akd_auth_refresh(akd_ctx_t *ctx, char *msg, size_t msg_size);
 int  akd_auth_heartbeat(akd_ctx_t *ctx, char *msg, size_t msg_size);
 int  akd_auth_timing(akd_ctx_t *ctx, int status, char *msg, size_t msg_size);
+/* token 免密续期：用存量 token 调 pc/login 换发新 JWT（对齐 Go renewToken）。
+ * JWT 有效期 1h，心跳/列表/加速上游 403 时先续期再重试，避免"登录态频繁失效"。 */
+int  akd_auth_renew_token(akd_ctx_t *ctx, char *msg, size_t msg_size);
+/* 从 JWT payload 解出 exp（不验签，仅掌握有效期；解析失败返回 0）。 */
+time_t akd_jwt_exp(const char *token);
 void akd_auth_logout(akd_ctx_t *ctx);
 /* 会话校验（前端 /api/account/check）：真实心跳，失败时 session.valid=false */
 akd_session_state_t akd_session_get_state(akd_ctx_t *ctx);

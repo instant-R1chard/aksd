@@ -20,6 +20,11 @@ int akd_session_load(akd_ctx_t *ctx)
 
     akd_json_str(root, "account", ctx->acct.account, sizeof(ctx->acct.account));
     akd_json_str(root, "token", ctx->acct.token, sizeof(ctx->acct.token));
+    akd_json_str(root, "last_token", ctx->acct.last_token, sizeof(ctx->acct.last_token));
+    /* 老会话文件没有 last_token：首次加载把 token 当作备份，保证续期可用 */
+    if (!ctx->acct.last_token[0] && ctx->acct.token[0]) {
+        snprintf(ctx->acct.last_token, sizeof(ctx->acct.last_token), "%s", ctx->acct.token);
+    }
     akd_json_str(root, "uid", ctx->acct.uid, sizeof(ctx->acct.uid));
     akd_json_str(root, "user_id", ctx->acct.user_id, sizeof(ctx->acct.user_id));
     if (!ctx->acct.user_id[0]) {
@@ -63,6 +68,7 @@ int akd_session_save(akd_ctx_t *ctx)
     json_object *root = json_object_new_object();
     json_object_object_add(root, "account", json_object_new_string(ctx->acct.account));
     json_object_object_add(root, "token", json_object_new_string(ctx->acct.token));
+    json_object_object_add(root, "last_token", json_object_new_string(ctx->acct.last_token));
     json_object_object_add(root, "uid", json_object_new_string(ctx->acct.uid));
     json_object_object_add(root, "user_id", json_object_new_string(ctx->acct.user_id));
     json_object_object_add(root, "nick", json_object_new_string(ctx->acct.nick));
@@ -120,6 +126,11 @@ static void apply_login_fields(akd_ctx_t *ctx, json_object *data)
              ctx->acct.account, sizeof(ctx->acct.account));
     pick_str(data, token_keys, sizeof(token_keys) / sizeof(token_keys[0]),
              ctx->acct.token, sizeof(ctx->acct.token));
+    /* 登录拿到的 token 同时存一份备份：心跳/上游 403 可能清空 token，
+     * 续期仍能凭备份走 pc/login（对齐 Go applyLogin 的 LastToken）。 */
+    if (ctx->acct.token[0]) {
+        snprintf(ctx->acct.last_token, sizeof(ctx->acct.last_token), "%s", ctx->acct.token);
+    }
     pick_str(data, uid_keys, sizeof(uid_keys) / sizeof(uid_keys[0]),
              ctx->acct.uid, sizeof(ctx->acct.uid));
     {

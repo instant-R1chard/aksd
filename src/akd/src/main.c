@@ -124,6 +124,12 @@ int main(int argc, char *argv[])
 
     time_t last_tick = time(NULL);
     time_t last_beat = time(NULL);
+    /* token 续期：启动即检查一次（进程重启不应错过续期窗口），
+     * 之后每 10 分钟检查；JWT 剩余有效期 <25 分钟时用 pc/login 免密续期。
+     * 对齐 Go renewLoop——这是"登录态频繁失效"的另一根因：JWT 1h 过期后
+     * 所有上游接口 403，此前 C 版没有任何续期手段，只能让用户重新短信登录。 */
+    time_t last_renew = 0;
+    int renew_checked_once = 0;
 
     while (g_running) {
         sleep(1);
@@ -142,6 +148,29 @@ int main(int argc, char *argv[])
                 char msg[AKD_STR] = {0};
                 if (akd_auth_heartbeat(&g_ctx, msg, sizeof(msg)) != 0) {
                     akd_log(&g_ctx, "heartbeat: %s", msg);
+                }
+            }
+        }
+
+        /* 启动即检查一次 + 每 10 分钟一次 */
+        if ((!renew_checked_once && g_ctx.acct.logged_in) || now - last_renew >= 600) {
+            renew_checked_once = 1;
+            last_renew = now;
+            if (g_ctx.acct.logged_in) {
+                akd_account_t acct;
+                akd_acct_snapshot(&g_ctx, &acct);
+                time_t exp = akd_jwt_exp(acct.token[0] ? acct.token : acct.last_token);
+                bool need_renew = false;
+                if (exp == 0) {
+                    /* 解析不出 exp（非 JWT token）：不主动轮换，避免无效请求 */
+                    need_renew = false;
+                } else if (time(NULL) >= exp - 25 * 60) {
+                    need_renew = true;
+                }
+                if (need_renew) {
+                    char msg[AKD_STR] = {0};
+                    akd_auth_renew_token(&g_ctx, msg, sizeof(msg));
+                    akd_log(&g_ctx, "renew check: %s", msg);
                 }
             }
         }
