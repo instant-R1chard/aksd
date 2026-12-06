@@ -75,6 +75,14 @@ define Package/akd/install
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/etc/init.d/akd $(1)/etc/init.d/akd
 
+	# 默认 UCI 配置必须在安装时落盘。
+	# 仅靠 uci-defaults 不可靠： LuCI 的 uci.load('akd') 底层是
+	# rpc.call('uci.get', { config: 'akd' })，/etc/config/akd 不存在时
+	# rpcd 返回 ubus code 9 (UBUS_STATUS_FAILED)，整页 load 失败并弹 RPCError。
+	# /etc/config/ 下的文件由 opkg 作为 conffile 管理，升级时保留用户改动。
+	$(INSTALL_DIR) $(1)/etc/config
+	$(INSTALL_DATA) ./files/etc/config/akd $(1)/etc/config/akd
+
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
 	$(INSTALL_BIN) ./files/etc/uci-defaults/akd $(1)/etc/uci-defaults/akd
 endef

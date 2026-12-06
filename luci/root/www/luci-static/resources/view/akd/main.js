@@ -44,13 +44,24 @@ var CFG = 'akd';
 var SEC = 'main';
 var AUTOSTART = '/etc/rc.d/S90akd';
 
+/* uci.get 同步读取内部缓存；若 uci.load 失败（配置缺失 / rpcd 尚未就绪），
+ * 缓存里没有 akd 配置时它可能抛错。统一走这个兜底读取，保证本页不会因
+ * UCI 读取失败而整体崩溃——核心加速操作走的是 akd 内置 HTTP API。 */
+function uciGet(option) {
+	try {
+		return uci.get(CFG, SEC, option);
+	} catch (e) {
+		return null;
+	}
+}
+
 function getPort() {
-	var p = parseInt(uci.get(CFG, SEC, 'listen_port'), 10);
+	var p = parseInt(uciGet('listen_port'), 10);
 	return p > 0 ? p : 8080;
 }
 
 function getBool(name, def) {
-	var v = uci.get(CFG, SEC, name);
+	var v = uciGet(name);
 	return (v == null) ? def : (v === '1' || v === 'true');
 }
 
@@ -169,13 +180,17 @@ function collectNodes(node, out, seen) {
 }
 
 return view.extend({
+	/* uci.load('akd') 底层是 rpc.call('uci.get', { config: 'akd' })：
+	 * /etc/config/akd 缺失或 rpcd 未刷新 ACL 时会以 ubus code 9 reject，
+	 * 导致整个 view load 失败并弹 RPCError。这里吞掉错误、用默认值兜底，
+	 * 页面核心能力（设备/游戏/区服/节点/加速/日志）均不依赖 UCI 成功。 */
 	load: function() {
-		return uci.load(CFG);
+		return uci.load(CFG).catch(function() { return null; });
 	},
 
 	render: function() {
 		var port = getPort();
-		var socks = uci.get(CFG, SEC, 'socks_port') || '1080';
+		var socks = uciGet('socks_port') || '1080';
 		var enableSocks = getBool('enable_socks', true);
 		var debug = getBool('debug', false);
 
