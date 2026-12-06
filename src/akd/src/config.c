@@ -67,11 +67,18 @@ void akd_config_defaults(akd_ctx_t *ctx)
     SET(dns_domains, "steamcontent.com,steamstatic.com,steamserver.net,steamcommunity.com");
 
     SET(client_type, "1");
-    SET(client_version, "2.0.3");
-    SET(channel_number, "1000");
-    SET(vid_hash, "");
-    SET(brand, "AK");
-    SET(net_bar_id, "0");
+    /* 以下三项对齐 Go wincore/config.go 的官方 MITM 抓包定案。
+     * verify 请求体与 sign 都直接取这些值：旧值 "2.0.3"/"1000"/"0"
+     * 会让服务端验签失败并返回 code:400「请求参数错误」。
+     * netbarId 官方为空串——signMap 中空串跳过，参与签名的是 15 项。 */
+    SET(client_version, "2.0.3.75");
+    SET(channel_number, "PV00001");
+    /* vid_hash: 官方为安装时生成的稳定随机值（Go loadConfig 缺失时 randomHex(16)）；
+     * 随 GUID 一样在首次启动时生成并持久化，跨重启不变。
+     * brand: 官方抓包为小写 "ak"，大写 "AK" 与服务端身份不符。 */
+    akd_random_hex(ctx->cfg.vid_hash, sizeof(ctx->cfg.vid_hash));
+    SET(brand, "ak");
+    SET(net_bar_id, "");
     SET(app_flag, "0");
     SET(bits_mode, "plain");
     SET(customer_header, "");

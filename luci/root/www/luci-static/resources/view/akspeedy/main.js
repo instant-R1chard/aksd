@@ -244,35 +244,74 @@ return view.extend({
 			}, label);
 		}
 
-		/* 统一紧凑列表：LuCI 标准表格样式（cbi-section-table），一行一条，
-		 * 点击选中高亮；对齐到列、有 hover 反馈，不再用一堆黑色小按钮平铺。 */
-		function renderPickList(box, list, activeId, labelOf, subOf, onPick, emptyText) {
-			box.innerHTML = '';
+		/* 游戏：自适应网格卡片（最少 1 列最多 3 列），只显示名称，不显示信息栏。 */
+		function renderGameGrid(list, activeId, onPick, emptyText) {
+			gameBox.innerHTML = '';
 			if (!list.length) {
-				box.appendChild(E('div', { class: 'akd-empty' }, emptyText));
+				gameBox.appendChild(E('div', { class: 'akd-empty' }, emptyText));
+				return;
+			}
+			for (var i = 0; i < list.length; i++) {
+				(function(g) {
+					var active = Number(activeId) === Number(g.id);
+					gameBox.appendChild(E('button', {
+						type: 'button',
+						class: 'akd-game-item' + (active ? ' selected' : ''),
+						title: String(g.name),
+						click: function(ev) { ev.preventDefault(); onPick(g); }
+					}, String(g.name)));
+				})(list[i]);
+			}
+		}
+
+		/* 区服：左 sidebar 竖排按钮，无检索。 */
+		function renderAreaList(list, activeId, onPick, emptyText) {
+			areaBox.innerHTML = '';
+			if (!list.length) {
+				areaBox.appendChild(E('div', { class: 'akd-empty' }, emptyText || '该游戏暂无区服数据。'));
+				return;
+			}
+			for (var i = 0; i < list.length; i++) {
+				(function(a) {
+					var active = Number(activeId) === Number(a.id);
+					areaBox.appendChild(E('button', {
+						type: 'button',
+						class: 'akd-area-item' + (active ? ' selected' : ''),
+						title: String(a.name),
+						click: function(ev) { ev.preventDefault(); onPick(a); }
+					}, String(a.name)));
+				})(list[i]);
+			}
+		}
+
+		/* 节点：右侧 main 表格，对齐内置 WebUI 弹窗的 节点/延迟/丢包/状态/加速模式 五列。 */
+		function renderNodeTable(list, activeId, onPick, emptyText) {
+			nodeBox.innerHTML = '';
+			if (!list.length) {
+				nodeBox.appendChild(E('div', { class: 'akd-empty' }, emptyText || '该区服暂无节点数据。'));
 				return;
 			}
 			var tbody = E('tbody');
 			for (var i = 0; i < list.length; i++) {
-				(function(item, idx) {
-					var active = Number(activeId) === Number(item.id);
-					var sub = subOf(item);
-					var row = E('tr', {
-						class: 'akd-pick-row' + (active ? ' selected' : ''),
-						click: function(ev) { ev.preventDefault(); onPick(item); }
+				(function(n, idx) {
+					var active = Number(activeId) === Number(n.id);
+					var delay = Number(n.delay || 0);
+					tbody.appendChild(E('tr', {
+						class: 'akd-node-row' + (active ? ' selected' : ''),
+						click: function(ev) { ev.preventDefault(); onPick(n); }
 					}, [
-						E('td', { class: 'akd-col-idx' }, String(idx + 1)),
-						E('td', { class: 'akd-col-name' }, labelOf(item)),
-						E('td', { class: 'akd-col-sub' }, sub || '')
-					]);
-					tbody.appendChild(row);
+						E('td', {}, String(n.name) + (n.ip ? '（' + n.ip + (n.tcp_port ? ':' + n.tcp_port : '') + '）' : '')),
+						E('td', {}, delay > 0 ? delay + 'ms' : '未知'),
+						E('td', {}, '—'),
+						E('td', { class: delay > 0 ? 'akd-col-ok' : '' }, delay > 0 ? '空闲' : '未知'),
+						E('td', {}, S.line === 'exip' ? '独享' : '普通')
+					]));
 				})(list[i], i);
 			}
-			box.appendChild(E('table', { class: 'cbi-section-table akd-pick-table' }, [
+			nodeBox.appendChild(E('table', { class: 'cbi-section-table akd-node-table' }, [
 				E('thead', {}, E('tr', {}, [
-					E('th', { class: 'akd-col-idx' }, '#'),
-					E('th', { class: 'akd-col-name' }, '名称'),
-					E('th', { class: 'akd-col-sub' }, '信息')
+					E('th', {}, '节点'), E('th', {}, '延迟'), E('th', {}, '丢包'),
+					E('th', {}, '状态'), E('th', {}, '加速模式')
 				])),
 				tbody
 			]));
@@ -345,41 +384,41 @@ return view.extend({
 		var devInfo = E('div', { class: 'cbi-section-descr', style: 'margin-top:4px' }, '尚未选择设备');
 		var devRefreshBtn = smallBtn('刷新设备', 'cbi-button-action', loadDevices);
 
-		/* 2. 游戏库 + 检索 */
+		/* 2. 游戏库 + 检索（自适应网格：最少 1 列，最多 3 列，无「信息」列） */
 		var gameSearch = E('input', {
 			type: 'text', class: 'cbi-input-text',
 			placeholder: '检索游戏名称 / 关键词',
-			style: 'min-width:260px',
+			style: 'min-width:200px',
 			input: function() { renderGames(); }
 		});
-		var gameBox = E('div', {
-			style: 'max-height:230px;overflow:auto;border:1px solid rgba(127,127,127,.25);' +
-				'border-radius:4px;padding:4px;margin-top:6px'
-		}, '点击「刷新游戏」加载…');
+		var gameBox = E('div', { class: 'akd-game-grid' }, '点击「刷新游戏」加载…');
 		var gameRefreshBtn = smallBtn('刷新游戏', 'cbi-button-action', loadGames);
+		/* 选中游戏后复用同一区域：游戏网格 → 左 sidebar 区服 + 右 main 节点 */
+		var backBtn = smallBtn('重新选游戏', 'cbi-button-action', backToGames);
+		var chosenGameEl = E('strong', { class: 'akd-chosen-game' }, '');
 
-		/* 3. 区服 + 节点（含检索） */
+		/* 3. 区服 sidebar + 节点表格（区服/节点均不提供检索，对齐内置 WebUI 弹窗布局） */
 		var lineSelect = E('select', { class: 'cbi-input-select', change: onLineChange }, [
 			E('option', { value: 'normal' }, '普通线路'),
 			E('option', { value: 'exip' }, '独享IP线路')
 		]);
-		var areaSearch = E('input', {
-			type: 'text', class: 'cbi-input-text', placeholder: '检索区服',
-			style: 'min-width:180px', input: function() { renderAreas(); }
-		});
-		var nodeSearch = E('input', {
-			type: 'text', class: 'cbi-input-text', placeholder: '检索节点 / IP',
-			style: 'min-width:180px', input: function() { renderNodes(); }
-		});
-		var areaBox = E('div', {
-			style: 'max-height:180px;overflow:auto;border:1px solid rgba(127,127,127,.25);' +
-				'border-radius:4px;padding:4px;margin:6px 0'
-		}, '选择游戏后加载区服');
-		var nodeBox = E('div', {
-			style: 'max-height:180px;overflow:auto;border:1px solid rgba(127,127,127,.25);' +
-				'border-radius:4px;padding:4px;margin:6px 0'
-		}, '选择区服后加载节点');
+		var areaBox = E('div', { class: 'akd-area-sidebar' }, '选择游戏后加载区服');
+		var nodeBox = E('div', { class: 'akd-node-main' }, '选择区服后加载节点');
 		var probeBtn = smallBtn('节点测速', 'cbi-button-action', probeNodes);
+		var gamePhase = E('div', {}, [ gameBox ]);
+		var targetPhase = E('div', { class: 'akd-target-layout', style: 'display:none' }, [
+			E('div', { class: 'akd-side' }, [
+				E('div', { class: 'akd-side-title' }, '区服'),
+				areaBox
+			]),
+			E('div', { class: 'akd-main' }, [
+				E('div', { class: 'akd-main-head' }, [
+					E('strong', {}, '节点'),
+					probeBtn
+				]),
+				nodeBox
+			])
+		]);
 
 		/* 4. 加速状态 + 启停 */
 		var accelStatusEl = E('div', { class: 'cbi-section-descr' }, '尚未加速');
@@ -537,11 +576,8 @@ return view.extend({
 				return !kw || String(g.name).toLowerCase().indexOf(kw) !== -1 ||
 					String(g.keywords || '').toLowerCase().indexOf(kw) !== -1;
 			});
-			renderPickList(gameBox, list, S.game ? S.game.id : null,
-				function(g) { return g.name; },
-				function(g) { return g.keywords ? String(g.keywords).slice(0, 28) : ''; },
-				selectGame,
-				S.games.length ? '没有匹配的游戏。' : '游戏列表为空，请点击右侧「刷新」。');
+			renderGameGrid(list, S.game ? S.game.id : null, selectGame,
+				S.games.length ? '没有匹配的游戏。' : '游戏列表为空，请点击「刷新」。');
 		}
 
 		function selectGame(g) {
@@ -549,11 +585,26 @@ return view.extend({
 			S.area = null;
 			S.nodes = [];
 			S.node = null;
+			/* 复用同一区域：游戏网格 → 左区服 + 右节点 */
+			gamePhase.style.display = 'none';
+			targetPhase.style.display = 'grid';
+			chosenGameEl.textContent = '当前游戏：' + g.name;
 			areaBox.textContent = '正在加载区服…';
 			nodeBox.textContent = '选择区服后加载节点';
-			renderGames();
 			renderAccelStatus();
 			loadServers();
+		}
+
+		function backToGames() {
+			S.game = null;
+			S.area = null;
+			S.nodes = [];
+			S.node = null;
+			targetPhase.style.display = 'none';
+			gamePhase.style.display = '';
+			chosenGameEl.textContent = '';
+			renderGames();
+			renderAccelStatus();
 		}
 
 		/* ---------- 区服 ---------- */
@@ -586,17 +637,16 @@ return view.extend({
 		}
 
 		function renderAreas() {
-			var kw = String(areaSearch.value || '').trim().toLowerCase();
+			/* 区服不提供检索（对齐内置 WebUI 弹窗） */
 			var list = S.areas.filter(function(a) {
-				if (kw && String(a.name).toLowerCase().indexOf(kw) === -1) return false;
 				/* 独享IP线路只列支持独享的区服 */
 				if (S.line === 'exip' && !(a.independent_ip_num > 0)) return false;
 				return true;
 			});
 			if (!list.length) {
 				areaBox.innerHTML = '';
-				areaBox.appendChild(E('div', { style: 'padding:10px;opacity:.6;text-align:center' },
-					S.areas.length ? '没有匹配的区服。' : '该游戏暂无区服数据。'));
+				areaBox.appendChild(E('div', { class: 'akd-empty' },
+					S.areas.length ? '该线路暂无可选区服。' : '该游戏暂无区服数据。'));
 				S.area = null;
 				return;
 			}
@@ -609,15 +659,7 @@ return view.extend({
 			}
 			if (!target) target = list[0];
 			S.area = target;
-			renderPickList(areaBox, list, target.id,
-				function(a) { return a.name; },
-				function(a) {
-					var bits = [];
-					if (a.is_all_server === 1) bits.push('全区服');
-					if (a.independent_ip_num > 0) bits.push('独享×' + a.independent_ip_num);
-					return bits.join(' · ');
-				},
-				selectArea, '');
+			renderAreaList(list, target.id, selectArea, '');
 		}
 
 		function selectArea(a) {
@@ -668,21 +710,10 @@ return view.extend({
 		}
 
 		function renderNodes() {
-			var kw = String(nodeSearch.value || '').trim().toLowerCase();
+			/* 节点不提供检索（对齐内置 WebUI 弹窗） */
 			sortNodes();
-			var list = S.nodes.filter(function(n) {
-				return !kw || String(n.name).toLowerCase().indexOf(kw) !== -1 ||
-					String(n.ip).toLowerCase().indexOf(kw) !== -1;
-			});
-			renderPickList(nodeBox, list, S.node ? S.node.id : null,
-				function(n) { return n.name; },
-				function(n) {
-					var bits = [ n.ip + (n.tcp_port ? ':' + n.tcp_port : '') ];
-					if (n.delay) bits.push(n.delay + 'ms');
-					return bits.join(' · ');
-				},
-				selectNode,
-				S.nodes.length ? '没有匹配的节点。' : '该区服暂无节点数据。');
+			renderNodeTable(S.nodes, S.node ? S.node.id : null, selectNode,
+				S.nodes.length ? '该区服暂无节点数据。' : '该区服暂无节点数据。');
 		}
 
 		function selectNode(n) {
@@ -876,6 +907,13 @@ return view.extend({
 						lineSelect.value = ac.line;
 					}
 				}
+				/* 加速中或状态已带游戏：自动进入「左区服 + 右节点」阶段，
+				 * 避免刷新后停留在游戏网格看不到当前加速目标。 */
+				if (S.game && gamePhase.style.display !== 'none') {
+					gamePhase.style.display = 'none';
+					targetPhase.style.display = 'grid';
+					chosenGameEl.textContent = '当前游戏：' + S.game.name;
+				}
 				renderDevices();
 				renderGames();
 				renderAreas();
@@ -1046,18 +1084,6 @@ return view.extend({
 				E('div', { class: 'cbi-section-node' }, children)
 			]);
 		}
-		/* 选择列表区块：标题行 + 检索框 + 表格容器 */
-		function pickBlock(title, searchBox, refreshBtn, box, tip) {
-			return E('div', { class: 'akd-pick-block' }, [
-				E('div', { class: 'akd-pick-head' }, [
-					E('strong', {}, title),
-					E('span', { class: 'akd-pick-tools' }, [ searchBox, refreshBtn ])
-				]),
-				tip ? E('div', { class: 'cbi-value-description akd-pick-tip' }, tip) : null,
-				box
-			]);
-		}
-
 		/* ---------- 初始加载 ---------- */
 		fs.stat(AUTOSTART).then(function() {
 			autostartOn = true;
@@ -1081,25 +1107,40 @@ return view.extend({
 			'.akd-tabmenu{margin-bottom:12px}',
 			'.akd-pane>.cbi-section{margin-bottom:12px}',
 			'.akd-pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:var(--background-color-secondary,#eee)}',
-			'.akd-grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}',
-			'@media(max-width:760px){.akd-grid2{grid-template-columns:1fr}}',
-			'.akd-col{min-width:0}',
-			'.akd-inline{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
-			'.akd-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px}',
-			'.akd-inline-check{display:inline-flex;align-items:center;gap:4px;margin-left:8px}',
-			'.akd-autostart{margin-top:8px}',
-			'.akd-pick-block{margin-bottom:10px}',
-			'.akd-pick-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px}',
-			'.akd-pick-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
-			'.akd-pick-tip{margin:0 0 4px}',
-			'.akd-pick-table{width:100%;table-layout:fixed;border-collapse:collapse}',
-			'.akd-pick-table th,.akd-pick-table td{padding:4px 8px;border-bottom:1px solid var(--border-color,#ddd);text-align:left}',
-			'.akd-pick-table thead th{font-size:12px;opacity:.7}',
-			'.akd-pick-table .akd-col-idx{width:34px;text-align:right;opacity:.5;font-variant-numeric:tabular-nums}',
-			'.akd-pick-table .akd-col-sub{width:42%;opacity:.7;font-size:12px}',
-			'.akd-pick-row{cursor:pointer}',
-			'.akd-pick-row:hover td{background:var(--background-color-secondary,#f4f4f4)}',
-			'.akd-pick-row.selected td{background:var(--background-color-primary,#e8f2ff);font-weight:600}',
+			/* 游戏自适应网格：最少 1 列，最多 3 列；只显示名称，无信息栏 */
+			'.akd-game-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(30%,1fr));' +
+				'gap:8px;max-height:300px;overflow:auto}',
+			'@media(max-width:640px){.akd-game-grid{grid-template-columns:1fr}}',
+			'.akd-game-item{padding:8px 10px;border:1px solid var(--border-color,#ddd);border-radius:4px;' +
+				'background:transparent;color:inherit;cursor:pointer;text-align:left;' +
+				'white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+			'.akd-game-item:hover{background:var(--background-color-secondary,#f4f4f4)}',
+			'.akd-game-item.selected{background:var(--background-color-primary,#e8f2ff);font-weight:600}',
+			'.akd-chosen-game{font-size:12px;opacity:.75;margin-left:6px}',
+			/* 复用区域：左 sidebar 区服 + 右 main 节点（参考内置 WebUI 弹窗） */
+			'.akd-target-layout{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;margin-top:6px}',
+			'@media(max-width:640px){.akd-target-layout{grid-template-columns:1fr}}',
+			'.akd-side{min-width:0}',
+			'.akd-side-title{padding:4px 8px;font-size:12px;opacity:.7;border-bottom:1px solid var(--border-color,#ddd)}',
+			'.akd-area-sidebar{display:flex;flex-direction:column;gap:4px;max-height:300px;overflow:auto}',
+			'.akd-area-item{padding:7px 9px;border:1px solid var(--border-color,#ddd);border-radius:4px;' +
+				'background:transparent;color:inherit;cursor:pointer;text-align:left;' +
+				'white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+			'.akd-area-item:hover{background:var(--background-color-secondary,#f4f4f4)}',
+			'.akd-area-item.selected{background:var(--background-color-primary,#e8f2ff);font-weight:600}',
+			'.akd-main{min-width:0}',
+			'.akd-main-head{display:flex;align-items:center;justify-content:space-between;gap:8px;' +
+				'padding:4px 8px;border-bottom:1px solid var(--border-color,#ddd);margin-bottom:4px}',
+			'.akd-node-main{max-height:300px;overflow:auto}',
+			'.akd-node-table{width:100%;border-collapse:collapse}',
+			'.akd-node-table th,.akd-node-table td{padding:5px 8px;border-bottom:1px solid var(--border-color,#ddd);' +
+				'text-align:left;font-size:13px}',
+			'.akd-node-table thead th{font-size:12px;opacity:.7;position:sticky;top:0;' +
+				'background:var(--background-color,#fff)}',
+			'.akd-node-row{cursor:pointer}',
+			'.akd-node-row:hover td{background:var(--background-color-secondary,#f4f4f4)}',
+			'.akd-node-row.selected td{background:var(--background-color-primary,#e8f2ff);font-weight:600}',
+			'.akd-col-ok{color:#2a8}',
 			'.akd-empty{padding:12px;text-align:center;opacity:.6}',
 			/* 步骤层级：设备 → 游戏 → 区服/节点 → 状态，视觉上逐级缩进 */
 			'.akd-step{padding:10px 0;border-bottom:1px solid var(--border-color,#ddd)}',
@@ -1108,9 +1149,6 @@ return view.extend({
 			'.akd-step-no{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;' +
 				'border-radius:50%;background:var(--background-color-primary,#e8f2ff);font-size:12px;font-weight:600}',
 			'.akd-step-tools{margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
-			'.akd-subtree{margin:8px 0 0 28px;padding-left:12px;border-left:2px solid var(--border-color,#ddd)}',
-			'.akd-subtree-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}',
-			'.akd-subtree-hint{font-size:12px;opacity:.6}',
 			'.akd-result .cbi-section-descr{margin:4px 0}'
 		].join('\n'));
 
@@ -1144,20 +1182,12 @@ return view.extend({
 						E('div', { class: 'akd-step-head' }, [
 							E('span', { class: 'akd-step-no' }, '2'),
 							E('strong', {}, '选择游戏'),
-							E('span', { class: 'akd-step-tools' }, [ gameSearch, gameRefreshBtn ])
+							chosenGameEl,
+							E('span', { class: 'akd-step-tools' }, [ gameSearch, gameRefreshBtn, backBtn, lineSelect ])
 						]),
-						gameBox,
-						/* ③ 区服/节点：选中游戏后才出现，作为游戏的下级展开 */
-						E('div', { class: 'akd-subtree' }, [
-							E('div', { class: 'akd-subtree-row' }, [
-								field('线路', lineSelect),
-								E('span', { class: 'akd-subtree-hint' }, '选择区服后自动列出节点')
-							]),
-							E('div', { class: 'akd-grid2' }, [
-								E('div', { class: 'akd-col' }, pickBlock('区服', areaSearch, null, areaBox, null)),
-								E('div', { class: 'akd-col' }, pickBlock('节点', nodeSearch, probeBtn, nodeBox, null))
-							])
-						])
+						gamePhase,
+						/* 选中游戏后复用本区域：左 sidebar 区服 + 右 main 节点 */
+						targetPhase
 					]),
 					/* 加速状态：并入选择加速目标的结果区 */
 					E('div', { class: 'akd-step akd-result' }, [

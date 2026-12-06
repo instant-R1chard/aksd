@@ -23,8 +23,8 @@ static unsigned long long bytes_of(const unsigned long long *v)
 
 static void add_identity(akd_ctx_t *ctx, json_object *req)
 {
-    json_object_object_add(req, "appType", json_object_new_int(1));
-    json_object_object_add(req, "channelId", json_object_new_int(atoi(ctx->cfg.channel_number)));
+    json_object_object_add(req, "appType", json_object_new_int(2));
+    json_object_object_add(req, "channelId", json_object_new_string(ctx->cfg.channel_number));
     json_object_object_add(req, "netbarId", json_object_new_string(ctx->cfg.net_bar_id));
     json_object_object_add(req, "guid", json_object_new_string(ctx->guid));
     json_object_object_add(req, "version", json_object_new_string(ctx->cfg.client_version));
@@ -123,17 +123,20 @@ int akd_accel_verify(akd_ctx_t *ctx, int game_id, int area_id, int node_id,
 {
     json_object *req = json_object_new_object();
 
-    /* 请求体对齐 Go accelVerify（已抓包实测定案）：
-     *   appType 默认 2（PC Steam 类游戏可传 1）、userType 固定 1、
-     *   channelId 数值、osVersion=client_version（不是 "OpenWrt"）、
-     *   mode=4、sign=MD5(字典序 k=v& + 盐)。
-     * 旧实现缺 mode/sign 且 appType=1/userType=login值/osVersion="OpenWrt"，
-     * 服务端返回非标准错误体 → pick_error 找不到 code → 前端只看到 code:-1。 */
+    /* 请求体逐字段对齐 Go accelVerify 的抓包成功样本（data/akd.log:3969）：
+     *   appType 默认 2、userType 固定 1、channelId 字符串（"PV00001"）、
+     *   netbarId 空串、osVersion=client_version、mode=4、sign=MD5(字典序 k=v& + 盐)。
+     * 旧实现三处偏差导致服务端 code:400「请求参数错误」：
+     *   ① channel_number="1000" 且 atoi 成数字，Go 为字符串 "PV00001"；
+     *   ② net_bar_id="0" 参与签名，Go 为空串（signMap 跳过，实际 15 项）；
+     *   ③ client_version="2.0.3"，Go 为 "2.0.3.75"。
+     * 另外移除旧版为"兼容旧端点"附加的 game_id/areaId/node_id——抓包成功
+     * 样本中并不存在，多传字段会触发严格参数校验。 */
     if (app_type <= 0) {
         app_type = 2;
     }
     json_object_object_add(req, "appType", json_object_new_int(app_type));
-    json_object_object_add(req, "channelId", json_object_new_int(atoi(ctx->cfg.channel_number)));
+    json_object_object_add(req, "channelId", json_object_new_string(ctx->cfg.channel_number));
     json_object_object_add(req, "netbarId", json_object_new_string(ctx->cfg.net_bar_id));
     json_object_object_add(req, "guid", json_object_new_string(ctx->guid));
     json_object_object_add(req, "version", json_object_new_string(ctx->cfg.client_version));
@@ -141,12 +144,9 @@ int akd_accel_verify(akd_ctx_t *ctx, int game_id, int area_id, int node_id,
     json_object_object_add(req, "userId", json_object_new_string(ctx->acct.uid));
     json_object_object_add(req, "userType", json_object_new_int(1));
     json_object_object_add(req, "gameId", json_object_new_int(game_id));
-    json_object_object_add(req, "game_id", json_object_new_int(game_id)); /* 兼容旧端点 */
     json_object_object_add(req, "gameName", json_object_new_string(ctx->accel.game_name));
     json_object_object_add(req, "gameAreaId", json_object_new_int(area_id));
-    json_object_object_add(req, "areaId", json_object_new_int(area_id)); /* 兼容旧端点 */
     json_object_object_add(req, "nodeId", json_object_new_int(node_id));
-    json_object_object_add(req, "node_id", json_object_new_int(node_id)); /* 兼容旧端点 */
     json_object_object_add(req, "nodeIp", json_object_new_string(node_ip));
     json_object_object_add(req, "nodeName", json_object_new_string(node_name));
     json_object_object_add(req, "nodeMachineId", json_object_new_string(machine_id));

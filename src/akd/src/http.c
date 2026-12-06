@@ -125,6 +125,9 @@ static struct curl_slist *build_headers(akd_ctx_t *ctx)
     snprintf(line, sizeof(line), "net_bar_id: %s", ctx->cfg.net_bar_id);
     list = curl_slist_append(list, line);
 
+    /* Os: pc 官方抓包确认（小写 pc），Go upstream.go 全请求统一携带 */
+    list = curl_slist_append(list, "Os: pc");
+
     akd_bits(ctx, bits, sizeof(bits));
     snprintf(line, sizeof(line), "bits: %s", bits);
     list = curl_slist_append(list, line);

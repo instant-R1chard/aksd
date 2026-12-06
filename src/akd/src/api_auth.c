@@ -135,7 +135,7 @@ int akd_auth_login_token(akd_ctx_t *ctx, const char *account, const char *token,
     json_object *req = json_object_new_object();
     json_object_object_add(req, "user_account", json_object_new_string(account));
     json_object_object_add(req, "login_token", json_object_new_string(token));
-    json_object_object_add(req, "channel_number", json_object_new_int(atoi(ctx->cfg.channel_number)));
+    json_object_object_add(req, "channel_number", json_object_new_string(ctx->cfg.channel_number));
     json_object_object_add(req, "api_version", json_object_new_string(ctx->cfg.client_version));
     json_object_object_add(req, "guid", json_object_new_string(ctx->guid));
 
@@ -209,7 +209,7 @@ int akd_auth_qr_poll(akd_ctx_t *ctx, const char *ticket, char *state, size_t sta
     json_object *req = json_object_new_object();
     json_object_object_add(req, "ticket", json_object_new_string(ticket));
     json_object_object_add(req, "expire_seconds", json_object_new_int(1));
-    json_object_object_add(req, "channel_number", json_object_new_int(atoi(ctx->cfg.channel_number)));
+    json_object_object_add(req, "channel_number", json_object_new_string(ctx->cfg.channel_number));
     json_object_object_add(req, "guid", json_object_new_string(ctx->guid));
 
     char err[AKD_STR] = {0};
@@ -271,7 +271,7 @@ static int account_call(akd_ctx_t *ctx, const char *url, const char *what,
     json_object_object_add(req, "user_account", json_object_new_string(acct_id));
     json_object_object_add(req, "login_token", json_object_new_string(acct.token));
     json_object_object_add(req, "guid", json_object_new_string(ctx->guid));
-    json_object_object_add(req, "channel_number", json_object_new_int(atoi(ctx->cfg.channel_number)));
+    json_object_object_add(req, "channel_number", json_object_new_string(ctx->cfg.channel_number));
     json_object_object_add(req, "api_version", json_object_new_string(ctx->cfg.client_version));
 
     char err[AKD_STR] = {0};
