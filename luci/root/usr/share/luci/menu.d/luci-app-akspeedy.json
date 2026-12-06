@@ -4,10 +4,10 @@
 		"order": 60,
 		"action": {
 			"type": "view",
-			"path": "akd/main"
+			"path": "akspeedy/main"
 		},
 		"depends": {
-			"acl": [ "luci-app-akd" ]
+			"acl": [ "luci-app-akspeedy" ]
 		}
 	}
 }

@@ -1,5 +1,5 @@
 {
-  "luci-app-akd": {
+  "luci-app-akspeedy": {
     "description": "Grant access to AK Acceleration settings",
     "read": {
       "uci": [

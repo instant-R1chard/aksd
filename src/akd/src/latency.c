@@ -136,6 +136,74 @@ static void probe_many(const char **ips, const int *ports, long *delays, int n)
 
 /* ---------------------------------------------------------------- 对外 API */
 
+/* 全区服自动选点（对齐 wincore autoPickNode）：
+ * 官方对全区服游戏不让用户挑节点，客户端探测候选后择优（实测同一游戏
+ * 多次加速 nodeid 均不同）。取列表前 10 个候选并发 TCP 握手探测，选延迟
+ * 最低的；全部探测失败则回退列表首个可用节点——行为等价于 Go 版
+ * autoPickNode 退化分支，也等价于旧 findNode(nodeID<=0) 的语义。 */
+int akd_node_auto_pick(akd_ctx_t *ctx, json_object *nodes)
+{
+    if (!ctx || !nodes || !json_object_is_type(nodes, json_type_array)) {
+        return 0;
+    }
+    int n = json_object_array_length(nodes);
+    if (n <= 0) {
+        return 0;
+    }
+    int cap = n < 10 ? n : 10;
+    akd_node_t *items = (akd_node_t *)calloc((size_t)cap, sizeof(akd_node_t));
+    const char **ips = (const char **)calloc((size_t)cap, sizeof(const char *));
+    int *ports = (int *)calloc((size_t)cap, sizeof(int));
+    long *delays = (long *)calloc((size_t)cap, sizeof(long));
+    if (!items || !ips || !ports || !delays) {
+        free(items); free(ips); free(ports); free(delays);
+        /* 分配失败：退化为列表首个有 node_ip 的节点（功能正确性优先） */
+        for (int i = 0; i < n; i++) {
+            json_object *m = json_object_array_get_idx(nodes, i);
+            if (!m) continue;
+            akd_node_t nd;
+            akd_node_fill(m, &nd);
+            if (nd.node_id > 0 && nd.node_ip[0]) {
+                return nd.node_id;
+            }
+        }
+        return 0;
+    }
+
+    int m = 0;
+    for (int i = 0; i < n && m < cap; i++) {
+        json_object *item = json_object_array_get_idx(nodes, i);
+        if (!item || !json_object_is_type(item, json_type_object)) {
+            continue;
+        }
+        akd_node_fill(item, &items[m]);
+        if (items[m].node_id <= 0 || !items[m].node_ip[0]) {
+            continue;
+        }
+        ips[m] = items[m].node_ip;
+        ports[m] = items[m].tcp_port > 0 ? items[m].tcp_port : AKD_NODE_MASTER_PORT;
+        delays[m] = -1;
+        m++;
+    }
+    if (m == 0) {
+        free(items); free(ips); free(ports); free(delays);
+        return 0;
+    }
+
+    probe_many(ips, ports, delays, m);
+    int best = 0;
+    for (int i = 1; i < m; i++) {
+        if (delays[i] >= 0 && (delays[best] < 0 || delays[i] < delays[best])) {
+            best = i;
+        }
+    }
+    akd_log(ctx, "全区服自动选点：候选 %d 个 → node %d (%s) %ldms",
+            m, items[best].node_id, items[best].node_ip, delays[best]);
+    int picked = items[best].node_id;
+    free(items); free(ips); free(ports); free(delays);
+    return picked;
+}
+
 /* POST /api/node/ping：body {nodes:[{id, ip, port}]} → [{id, delay}] */
 json_object *akd_node_ping(akd_ctx_t *ctx, json_object *req)
 {

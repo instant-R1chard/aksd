@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在 Ubuntu 上用官方 OpenWrt SDK 构建 akd 核心包与 luci-app-akd，并按架构/版本产出 ipk 或 apk。
+# 在 Ubuntu 上用官方 OpenWrt SDK 构建 akd 核心包与 luci-app-akspeedy，并按架构/版本产出 ipk 或 apk。
 #
 # 用法：
 #   ./build_openwrt.sh --release 23.05.5 --targets ramips/mt7621,x86/64
@@ -155,7 +155,7 @@ fetch_sdk() {
 }
 
 stage_package() {
-    local sdk="$1" core="$sdk/package/akd" luci="$sdk/package/luci-app-akd"
+    local sdk="$1" core="$sdk/package/akd" luci="$sdk/package/luci-app-akspeedy"
     rm -rf "$core" "$luci"
 
     # 核心包：C 源码 + www + init.d / uci-defaults（不含任何 LuCI 文件）
@@ -166,7 +166,7 @@ stage_package() {
 
     # LuCI 包：只装菜单 / ACL / 视图
     mkdir -p "$luci"
-    cp "$ROOT/openwrt/luci-app-akd/Makefile" "$luci/Makefile"
+    cp "$ROOT/openwrt/luci-app-akspeedy/Makefile" "$luci/Makefile"
     cp -R "$ROOT/luci/root" "$luci/luci-root"
 
     # 保证脚本在 SDK 里带执行位（Windows 解压/打包可能丢失）
@@ -232,12 +232,12 @@ build_target() {
     ensure_deps "$sdk"
 
     # 清掉上一次的构建目录/产物，避免改代码后命中旧 stamp 直接复用旧包
-    ( cd "$sdk" && make package/akd/clean package/luci-app-akd/clean >/dev/null 2>&1 ) || true
+    ( cd "$sdk" && make package/akd/clean package/luci-app-akspeedy/clean >/dev/null 2>&1 ) || true
     find "$sdk/bin/packages" -type f \
         \( -name 'akd_*.ipk' -o -name 'akd-*.apk' \
-           -o -name 'luci-app-akd*.ipk' -o -name 'luci-app-akd*.apk' \) -delete 2>/dev/null || true
+           -o -name 'luci-app-akspeedy*.ipk' -o -name 'luci-app-akspeedy*.apk' \) -delete 2>/dev/null || true
 
-    if ! ( cd "$sdk" && make package/akd/compile package/luci-app-akd/compile V=s -j"$JOBS" ); then
+    if ! ( cd "$sdk" && make package/akd/compile package/luci-app-akspeedy/compile V=s -j"$JOBS" ); then
         red "$target 编译失败，详见上方 SDK 日志"
         return 1
     fi
@@ -245,7 +245,7 @@ build_target() {
     local artifacts
     artifacts="$(find "$sdk/bin/packages" -type f \
         \( -name 'akd_*.ipk' -o -name 'akd-*.apk' \
-           -o -name 'luci-app-akd*.ipk' -o -name 'luci-app-akd*.apk' \) 2>/dev/null || true)"
+           -o -name 'luci-app-akspeedy*.ipk' -o -name 'luci-app-akspeedy*.apk' \) 2>/dev/null || true)"
     [ -n "$artifacts" ] || { red "$target 编译结束但未找到 .ipk/.apk，检查上方日志"; return 1; }
 
     while IFS= read -r a; do

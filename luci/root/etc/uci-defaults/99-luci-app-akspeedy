@@ -1,0 +1,6 @@
+#!/bin/sh
+# luci-app-akspeedy 安装/覆盖升级后重载 rpcd，使新的 ACL 组名生效。
+# 缺失这步：rpcd 仍缓存旧 ACL，LuCI menu.d 的 depends.acl 检查失败 → 403 Forbidden。
+# uci-defaults 由 sysupgrade/opkg 在安装后执行一次，执行完会自动删除。
+/etc/init.d/rpcd restart >/dev/null 2>&1 || true
+exit 0

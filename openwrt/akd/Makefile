@@ -36,7 +36,7 @@ endef
 define Package/akd/description
   Reverse-engineered AK accelerator core daemon.
   Provides the JSON API, the built-in web console, local SOCKS5 and
-  the procd service; the LuCI console is shipped by luci-app-akd.
+  the procd service; the LuCI console is shipped by luci-app-akspeedy.
 endef
 
 define Build/Prepare

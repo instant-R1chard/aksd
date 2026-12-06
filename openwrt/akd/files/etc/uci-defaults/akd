@@ -1,20 +1,20 @@
 #!/bin/sh
 # AK 加速器 UCI 默认值
+# 注意：不要用 heredoc（<<'EOF'）——结束符必须顶格，缩进会导致
+# "syntax error: unexpected end of file (expecting '}')"，逐行 uci set 更稳妥。
 uci -q get akd.main >/dev/null || {
-    uci batch << 'UCIEOF'
-    set akd.main='akd'
-    set akd.main.listen_port='8080'
-    set akd.main.socks_port='1080'
-    set akd.main.enable_socks='1'
-    set akd.main.debug='0'
-    set akd.main.cache_dir='/tmp/akd'
-    set akd.main.pic_cache_mb='8'
-    set akd.main.enable_split='1'
-    set akd.main.enable_dns='1'
-    set akd.main.lan_iface='br-lan'
-    set akd.main.dns_port='5312'
-    set akd.main.dns_domains='steamcontent.com,steamstatic.com,steamserver.net,steamcommunity.com'
-    commit akd
-    UCIEOF
+    uci set akd.main='akd'
+    uci set akd.main.listen_port='8080'
+    uci set akd.main.socks_port='1080'
+    uci set akd.main.enable_socks='1'
+    uci set akd.main.debug='0'
+    uci set akd.main.cache_dir='/tmp/akd'
+    uci set akd.main.pic_cache_mb='8'
+    uci set akd.main.enable_split='1'
+    uci set akd.main.enable_dns='1'
+    uci set akd.main.lan_iface='br-lan'
+    uci set akd.main.dns_port='5312'
+    uci set akd.main.dns_domains='steamcontent.com,steamstatic.com,steamserver.net,steamcommunity.com'
+    uci commit akd
 }
 exit 0

@@ -189,8 +189,20 @@ return view.extend({
 		var autoTimer = null;
 
 		/* ---------- DOM 基元 ---------- */
+		/* 消息改为 LuCI 原生弹窗（ui.showModal），不再用页内顶部 addNotification。
+		 * 本函数只在用户主动操作（启停/保存/校验/测速/加速）时调用，自动刷新
+		 * 不触发，故弹窗不会频繁打扰。老版本 LuCI 无 showModal 时回退到顶部条。 */
 		function notify(text, type) {
-			ui.addNotification(null, E('p', {}, text), type || null);
+			var isErr = (type === 'danger');
+			var title = isErr ? '操作失败' : '提示';
+			var content = E('p', {
+				style: 'margin:6px 0;' + (isErr ? 'color:#c00;' : '')
+			}, text);
+			if (typeof ui.showModal === 'function') {
+				ui.showModal(title, content, { close: { label: '关闭' } });
+			} else {
+				ui.addNotification(null, E('p', {}, text), type || null);
+			}
 		}
 
 		function execError(err) {
@@ -252,14 +264,15 @@ return view.extend({
 		}, '登录状态：检测中…');
 		var acctEl = E('div', { class: 'cbi-section-descr', style: 'line-height:1.9' }, '');
 
-		var startBtn = E('button', {
+		/* 双态按钮：启动/停止、恢复/暂停计时、开始/停止加速各自合并为一个按钮，
+		 * 文案与配色随状态切换（见 updateToggleBtns / renderAccelStatus）。 */
+		var serviceToggleBtn = E('button', {
 			class: 'cbi-button cbi-button-apply',
-			click: function(ev) { ev.preventDefault(); execService([ 'start' ]); }
-		}, '启动');
-		var stopBtn = E('button', {
-			class: 'cbi-button cbi-button-reset',
-			click: function(ev) { ev.preventDefault(); execService([ 'stop' ]); }
-		}, '停止');
+			click: function(ev) {
+				ev.preventDefault();
+				execService([ serviceRunning ? 'stop' : 'start' ]);
+			}
+		}, '启动服务');
 		var restartBtn = E('button', {
 			class: 'cbi-button cbi-button-action',
 			click: function(ev) { ev.preventDefault(); execService([ 'restart' ]); }
@@ -271,20 +284,28 @@ return view.extend({
 			rel: 'noopener'
 		}, '打开内置控制台');
 
-		var timingStartBtn = E('button', {
-			class: 'cbi-button cbi-button-apply', style: 'margin-right:6px',
-			click: function(ev) { ev.preventDefault(); setTiming(true); }
-		}, '恢复时长计时');
-		var timingStopBtn = E('button', {
-			class: 'cbi-button cbi-button-reset',
-			click: function(ev) { ev.preventDefault(); setTiming(false); }
+		var timingToggleBtn = E('button', {
+			class: 'cbi-button cbi-button-action',
+			click: function(ev) { ev.preventDefault(); setTiming(!timingRunning); }
 		}, '暂停时长计时');
 
 		var checkLoginBtn = E('button', {
-			class: 'cbi-button cbi-button-action', style: 'margin-right:6px',
+			class: 'cbi-button cbi-button-action',
 			click: function(ev) { ev.preventDefault(); checkLogin(); }
 		}, '校验登录状态');
 		var loginRefreshBtn = smallBtn('刷新登录状态', 'cbi-button-action', refreshStatus);
+		var serviceRunning = false;   /* 由 refreshStatus 更新 */
+		var timingRunning = true;     /* 由 renderLoginState 更新 */
+
+		/* 根据当前状态刷新三个双态按钮的文案与配色 */
+		function updateServiceToggle() {
+			serviceToggleBtn.textContent = serviceRunning ? '停止服务' : '启动服务';
+			serviceToggleBtn.className = 'cbi-button ' + (serviceRunning ? 'cbi-button-reset' : 'cbi-button-apply');
+		}
+		function updateTimingToggle() {
+			timingToggleBtn.textContent = timingRunning ? '暂停时长计时' : '恢复时长计时';
+			timingToggleBtn.className = 'cbi-button ' + (timingRunning ? 'cbi-button-action' : 'cbi-button-apply');
+		}
 
 		var autostartOn = false;
 		var autoInput = E('input', {
@@ -342,14 +363,14 @@ return view.extend({
 		/* 4. 加速状态 + 启停 */
 		var accelStatusEl = E('div', { class: 'cbi-section-descr' }, '尚未加速');
 		var accelMetricsEl = E('div', { class: 'cbi-section-descr', style: 'margin-top:6px' }, '');
-		var accelStartBtn = E('button', {
+		var accelToggleBtn = E('button', {
 			class: 'cbi-button cbi-button-apply',
-			click: function(ev) { ev.preventDefault(); accelStart(); }
+			click: function(ev) {
+				ev.preventDefault();
+				if (accelRunning) accelStop(); else accelStart();
+			}
 		}, '开始加速');
-		var accelStopBtn = E('button', {
-			class: 'cbi-button cbi-button-reset',
-			click: function(ev) { ev.preventDefault(); accelStop(); }
-		}, '停止加速');
+		var accelRunning = false;   /* 由 renderAccelStatus 更新 */
 		var accelRefreshBtn = smallBtn('刷新状态', 'cbi-button-action', refreshAll);
 		var autoChk = E('input', {
 			type: 'checkbox', checked: 'checked',
@@ -700,9 +721,9 @@ return view.extend({
 				device_name: S.device.name || '',
 				device_kind: S.device.kind || ''
 			};
-			accelStartBtn.disabled = true;
+			accelToggleBtn.disabled = true;
 			return apiPost(self.port, '/api/accel/start', payload).then(function(r) {
-				accelStartBtn.disabled = false;
+				accelToggleBtn.disabled = false;
 				if (!r || !r.ok) throw new Error((r && r.message) || '加速启动失败');
 				var d = r.data || {};
 				var warmErr = String(d.warm_err || '');
@@ -710,7 +731,7 @@ return view.extend({
 					warmErr ? 'danger' : null);
 				refreshAll();
 			}).catch(function(err) {
-				accelStartBtn.disabled = false;
+				accelToggleBtn.disabled = false;
 				notify('加速启动失败：' + (err && err.message ? err.message : err), 'danger');
 			});
 		}
@@ -777,6 +798,9 @@ return view.extend({
 				'会话说明：' + esc(reason || tip)
 			];
 			acctEl.innerHTML = rows.join('<br>');
+			/* 计时双态按钮：与后端 timing 状态同步 */
+			timingRunning = !!a.timing;
+			updateTimingToggle();
 		}
 
 		function refreshStatus() {
@@ -786,6 +810,8 @@ return view.extend({
 				S.status = st;
 
 				/* 服务状态区 */
+				serviceRunning = true;
+				updateServiceToggle();
 				runEl.innerHTML = '服务状态：<b style="color:#0a0">运行中</b>（' +
 					esc(apiBase(self.port)) + '）';
 				renderLoginState(st);
@@ -833,8 +859,10 @@ return view.extend({
 				renderNodes();
 				renderAccelStatus();
 			}).catch(function() {
+				serviceRunning = false;
+				updateServiceToggle();
 				runEl.innerHTML = '服务状态：<b style="color:#c00">未运行或无法连接</b>（' +
-					esc(apiBase(self.port)) + '），可点击“启动”。';
+					esc(apiBase(self.port)) + '），可点击“启动服务”。';
 				acctEl.textContent = 'AK 账号：无法读取（需 akd 运行）。';
 				S.status = null;
 				accelStatusEl.innerHTML = '<b style="color:#c00">加速状态不可用</b>（akd 未运行）。';
@@ -844,6 +872,9 @@ return view.extend({
 
 		function renderAccelStatus() {
 			var ac = (S.status && S.status.accel) || {};
+			accelRunning = !!ac.running;
+			accelToggleBtn.textContent = accelRunning ? '停止加速' : '开始加速';
+			accelToggleBtn.className = 'cbi-button ' + (accelRunning ? 'cbi-button-reset' : 'cbi-button-apply');
 			if (!ac.running) {
 				accelStatusEl.innerHTML = '<b style="color:#c80">未加速</b>' +
 					(S.game ? '　当前选择：' + esc(S.game.name) : '');
@@ -1046,7 +1077,18 @@ return view.extend({
 			'.akd-pick-row{cursor:pointer}',
 			'.akd-pick-row:hover td{background:var(--background-color-secondary,#f4f4f4)}',
 			'.akd-pick-row.selected td{background:var(--background-color-primary,#e8f2ff);font-weight:600}',
-			'.akd-empty{padding:12px;text-align:center;opacity:.6}'
+			'.akd-empty{padding:12px;text-align:center;opacity:.6}',
+			/* 步骤层级：设备 → 游戏 → 区服/节点 → 状态，视觉上逐级缩进 */
+			'.akd-step{padding:10px 0;border-bottom:1px solid var(--border-color,#ddd)}',
+			'.akd-step:last-child{border-bottom:0}',
+			'.akd-step-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}',
+			'.akd-step-no{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;' +
+				'border-radius:50%;background:var(--background-color-primary,#e8f2ff);font-size:12px;font-weight:600}',
+			'.akd-step-tools{margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+			'.akd-subtree{margin:8px 0 0 28px;padding-left:12px;border-left:2px solid var(--border-color,#ddd)}',
+			'.akd-subtree-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}',
+			'.akd-subtree-hint{font-size:12px;opacity:.6}',
+			'.akd-result .cbi-section-descr{margin:4px 0}'
 		].join('\n'));
 
 		/* ---------- 页面组装：LuCI 原生标签页 ---------- */
@@ -1061,32 +1103,51 @@ return view.extend({
 
 			tabMenu([ [ 'accel', '加速面板' ], [ 'service', '服务与设置' ], [ 'log', '运行日志' ] ]),
 
-			/* ===== 标签页 1：加速面板 ===== */
+			/* ===== 标签页 1：加速面板（游戏 → 区服 → 节点 层级联动） ===== */
 			pane('accel', [
 				section('账号与时长', [ acctEl ]),
 				section('选择加速目标', [
-					E('div', { class: 'akd-grid2' }, [
-						/* 左列 */
-						E('div', { class: 'akd-col' }, [
-							field('加速设备', E('div', { class: 'akd-inline' }, [ devSelect, devRefreshBtn ]),
-								'加速时需指定一台内网设备。'),
-							devInfo,
-							pickBlock('加速游戏', gameSearch, gameRefreshBtn, gameBox, null)
+					/* 层级：① 设备 → ② 游戏 → ③ 区服/节点，逐级展开；
+					 * 加速状态作为结果并入本区块底部（不再单独一个 section）。 */
+					E('div', { class: 'akd-step' }, [
+						E('div', { class: 'akd-step-head' }, [
+							E('span', { class: 'akd-step-no' }, '1'),
+							E('strong', {}, '选择加速设备')
 						]),
-						/* 右列 */
-						E('div', { class: 'akd-col' }, [
-							field('线路', lineSelect),
-							pickBlock('区服', areaSearch, null, areaBox, null),
-							pickBlock('节点', nodeSearch, probeBtn, nodeBox, null)
+						E('div', { class: 'akd-inline' }, [ devSelect, devRefreshBtn ]),
+						devInfo
+					]),
+					E('div', { class: 'akd-step' }, [
+						E('div', { class: 'akd-step-head' }, [
+							E('span', { class: 'akd-step-no' }, '2'),
+							E('strong', {}, '选择游戏'),
+							E('span', { class: 'akd-step-tools' }, [ gameSearch, gameRefreshBtn ])
+						]),
+						gameBox,
+						/* ③ 区服/节点：选中游戏后才出现，作为游戏的下级展开 */
+						E('div', { class: 'akd-subtree' }, [
+							E('div', { class: 'akd-subtree-row' }, [
+								field('线路', lineSelect),
+								E('span', { class: 'akd-subtree-hint' }, '选择区服后自动列出节点')
+							]),
+							E('div', { class: 'akd-grid2' }, [
+								E('div', { class: 'akd-col' }, pickBlock('区服', areaSearch, null, areaBox, null)),
+								E('div', { class: 'akd-col' }, pickBlock('节点', nodeSearch, probeBtn, nodeBox, null))
+							])
 						])
-					])
-				]),
-				section('加速状态', [
-					accelStatusEl,
-					accelMetricsEl,
-					E('div', { class: 'cbi-page-actions akd-actions' }, [
-						accelStartBtn, accelStopBtn, accelRefreshBtn,
-						E('label', { class: 'akd-inline-check' }, [ autoChk, ' 自动刷新' ])
+					]),
+					/* 加速状态：并入选择加速目标的结果区 */
+					E('div', { class: 'akd-step akd-result' }, [
+						E('div', { class: 'akd-step-head' }, [
+							E('span', { class: 'akd-step-no' }, '3'),
+							E('strong', {}, '加速状态')
+						]),
+						accelStatusEl,
+						accelMetricsEl,
+						E('div', { class: 'cbi-page-actions akd-actions' }, [
+							accelToggleBtn, accelRefreshBtn,
+							E('label', { class: 'akd-inline-check' }, [ autoChk, ' 自动刷新' ])
+						])
 					])
 				])
 			]),
@@ -1095,9 +1156,8 @@ return view.extend({
 			pane('service', [
 				section('服务控制', [
 					E('div', { class: 'akd-actions' }, [
-						startBtn, stopBtn, restartBtn, openBtn,
-						checkLoginBtn, loginRefreshBtn,
-						timingStartBtn, timingStopBtn
+						serviceToggleBtn, restartBtn, openBtn,
+						checkLoginBtn, loginRefreshBtn, timingToggleBtn
 					]),
 					E('div', { class: 'akd-autostart' }, [
 						E('label', {}, [ autoInput, ' 开机自启' ])

@@ -117,10 +117,14 @@ int main(int argc, char *argv[])
 
     fprintf(stderr,
             "[akd] v%s 启动完成：Web http://0.0.0.0:%d   SOCKS5 %s:%d\n"
-            "[akd] guid=%s 登录状态=%s\n",
+            "[akd] guid=%s 登录状态=%s 调试日志=%s\n",
             AKD_VERSION, g_ctx.cfg.listen_port,
             g_ctx.cfg.enable_socks ? "0.0.0.0" : "(disabled)", g_ctx.cfg.socks_port,
-            g_ctx.guid, g_ctx.acct.logged_in ? "已登录" : "未登录");
+            g_ctx.guid, g_ctx.acct.logged_in ? "已登录" : "未登录",
+            g_ctx.cfg.debug ? "开启" : "关闭");
+    /* 开启 debug 时立即打一条带时间戳的日志，确认 akd_log 通道可用；
+     * 这样用户在 LuCI 日志页刷新后能直观看到 debug 已生效。 */
+    akd_log(&g_ctx, "调试日志已开启：后续 API/加速/分流事件将逐条记录");
 
     time_t last_tick = time(NULL);
     time_t last_beat = time(NULL);

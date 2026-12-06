@@ -308,6 +308,32 @@ int akd_node_list(akd_ctx_t *ctx, int game_id, int area_id, int exip,
         }
         if (rc == 0 && root) {
             nodes = pick_node_array(root);
+            /* 对齐 Go renameExipNodes：独享节点的原始名（jxdl+IP）就是官方
+             * verify 的 nodeMachineId（抓包定案）。上游若未单独返回 machine_id，
+             * 必须用原始 node_name 回填，否则 verify 签名缺 nodeMachineId 被拒。 */
+            if (nodes) {
+                int cnt = json_object_array_length(nodes);
+                for (int i = 0; i < cnt; i++) {
+                    json_object *m = json_object_array_get_idx(nodes, i);
+                    if (!m || !json_object_is_type(m, json_type_object)) {
+                        continue;
+                    }
+                    char tmp[AKD_STR] = {0};
+                    akd_json_str(m, "machine_id", tmp, sizeof(tmp));
+                    if (!tmp[0]) akd_json_str(m, "MachineId", tmp, sizeof(tmp));
+                    if (!tmp[0]) akd_json_str(m, "machineId", tmp, sizeof(tmp));
+                    if (tmp[0]) {
+                        continue;
+                    }
+                    char nm[AKD_STR] = {0};
+                    akd_json_str(m, "node_name", nm, sizeof(nm));
+                    if (!nm[0]) akd_json_str(m, "name", nm, sizeof(nm));
+                    if (!nm[0]) akd_json_str(m, "nodeName", nm, sizeof(nm));
+                    if (nm[0]) {
+                        json_object_object_add(m, "machine_id", json_object_new_string(nm));
+                    }
+                }
+            }
         }
     }
 
@@ -379,11 +405,13 @@ void akd_node_fill(json_object *node, akd_node_t *out)
     out->udp_protect_port = node_get_int(node, pro_keys, 0);
 }
 
-int akd_node_find(akd_ctx_t *ctx, int game_id, int area_id, int node_id, akd_node_t *out,
-                  char *msg, size_t msg_size)
+int akd_node_find(akd_ctx_t *ctx, int game_id, int area_id, int node_id, int exip,
+                  akd_node_t *out, char *msg, size_t msg_size)
 {
     json_object *nodes = NULL;
-    if (akd_node_list(ctx, game_id, area_id, 0, &nodes, msg, msg_size) != 0) {
+    /* 独享线路的节点在 exip=1 列表（game_speed_ip），普通线路在 exip=0
+     * （server_to_node）。此前硬编码 0，导致独享节点一律"未找到指定节点"。 */
+    if (akd_node_list(ctx, game_id, area_id, exip, &nodes, msg, msg_size) != 0) {
         return -1;
     }
 

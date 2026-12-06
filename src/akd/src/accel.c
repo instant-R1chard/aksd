@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "akd.h"
+#include "md5.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,32 +35,163 @@ static void add_identity(akd_ctx_t *ctx, json_object *req)
     json_object_object_add(req, "login_token", json_object_new_string(ctx->acct.token));
 }
 
+/* verify 签名字段（对齐 Go accelVerify 的 signMap，16 项按 key 字典序，
+ * 每段 "key=value&"，末尾接盐后 MD5 取大写十六进制）。
+ * 逆向依据：AKKernel FUN_1007d150 用 std::map（自动字典序）迭代，
+ * FUN_1001cb90 为 MD5，盐 = FDD28305FE51466992E576C626C76664。 */
+typedef struct {
+    const char *key;
+    char val[AKD_STR];
+} akd_sign_kv_t;
+
+static int akd_sign_cmp(const void *a, const void *b)
+{
+    return strcmp(((const akd_sign_kv_t *)a)->key, ((const akd_sign_kv_t *)b)->key);
+}
+
+static void akd_sign_add(akd_sign_kv_t *kv, int *n, const char *key, const char *val)
+{
+    if (!val || !*val) {
+        return; /* 空串字段跳过，对齐官方 std::map 插入规则 */
+    }
+    kv[*n].key = key;
+    snprintf(kv[*n].val, AKD_STR, "%s", val);
+    (*n)++;
+}
+
+static void akd_verify_sign(akd_ctx_t *ctx, json_object *req, int game_id, int area_id,
+                            int node_id, const char *node_name, const char *node_ip,
+                            const char *machine_id)
+{
+    akd_sign_kv_t kv[16];
+    int n = 0;
+    char num[32];
+
+    /* userType/mode 固定值：抓包定案（登录响应 user_type 通常为 0，
+     * 但加速 verify 必须是 1；mode=0 会被拒「请求参数错误」）。 */
+    akd_sign_add(kv, &n, "userId", ctx->acct.uid);
+    akd_sign_add(kv, &n, "token", ctx->acct.token);
+    akd_sign_add(kv, &n, "userType", "1");
+    akd_sign_add(kv, &n, "channelId", ctx->cfg.channel_number);
+    akd_sign_add(kv, &n, "netbarId", ctx->cfg.net_bar_id);
+    akd_sign_add(kv, &n, "guid", ctx->guid);
+    snprintf(num, sizeof(num), "%d", node_id);
+    akd_sign_add(kv, &n, "nodeId", num);
+    akd_sign_add(kv, &n, "nodeIp", node_ip);
+    akd_sign_add(kv, &n, "nodeName", node_name);
+    akd_sign_add(kv, &n, "nodeMachineId", machine_id);
+    akd_sign_add(kv, &n, "version", ctx->cfg.client_version);
+    akd_sign_add(kv, &n, "osVersion", ctx->cfg.client_version);
+    snprintf(num, sizeof(num), "%d", game_id);
+    akd_sign_add(kv, &n, "gameId", num);
+    akd_sign_add(kv, &n, "gameName", ctx->accel.game_name);
+    snprintf(num, sizeof(num), "%d", area_id);
+    akd_sign_add(kv, &n, "gameAreaId", num);
+    akd_sign_add(kv, &n, "mode", "4");
+
+    qsort(kv, (size_t)n, sizeof(kv[0]), akd_sign_cmp);
+
+    /* 16 项每项最长 AKD_STR(256)，极端长 token 时 2048 会被截断导致签名错误 */
+    char raw[8192];
+    size_t pos = 0;
+    for (int i = 0; i < n; i++) {
+        int w = snprintf(raw + pos, sizeof(raw) - pos, "%s=%s&", kv[i].key, kv[i].val);
+        if (w <= 0 || (size_t)w >= sizeof(raw) - pos) {
+            break; /* 极端超长字段：截断，宁可签名失败也不越界 */
+        }
+        pos += (size_t)w;
+    }
+    const char *salt = "key=FDD28305FE51466992E576C626C76664";
+    int w = snprintf(raw + pos, sizeof(raw) - pos, "%s", salt);
+    if (w > 0 && (size_t)w < sizeof(raw) - pos) {
+        pos += (size_t)w;
+    }
+
+    unsigned char digest[16];
+    char hex[33];
+    akd_md5((const unsigned char *)raw, pos, digest);
+    for (int i = 0; i < 16; i++) {
+        snprintf(hex + i * 2, 3, "%02X", digest[i]);
+    }
+    json_object_object_add(req, "sign", json_object_new_string(hex));
+    akd_log(ctx, "[verify] sign=%s (%d 字段参与)", hex, n);
+}
+
 int akd_accel_verify(akd_ctx_t *ctx, int game_id, int area_id, int node_id,
                      const char *node_name, const char *node_ip, const char *machine_id,
-                     char *msg, size_t msg_size)
+                     int app_type, char *msg, size_t msg_size)
 {
     json_object *req = json_object_new_object();
-    add_identity(ctx, req);
+
+    /* 请求体对齐 Go accelVerify（已抓包实测定案）：
+     *   appType 默认 2（PC Steam 类游戏可传 1）、userType 固定 1、
+     *   channelId 数值、osVersion=client_version（不是 "OpenWrt"）、
+     *   mode=4、sign=MD5(字典序 k=v& + 盐)。
+     * 旧实现缺 mode/sign 且 appType=1/userType=login值/osVersion="OpenWrt"，
+     * 服务端返回非标准错误体 → pick_error 找不到 code → 前端只看到 code:-1。 */
+    if (app_type <= 0) {
+        app_type = 2;
+    }
+    json_object_object_add(req, "appType", json_object_new_int(app_type));
+    json_object_object_add(req, "channelId", json_object_new_int(atoi(ctx->cfg.channel_number)));
+    json_object_object_add(req, "netbarId", json_object_new_string(ctx->cfg.net_bar_id));
+    json_object_object_add(req, "guid", json_object_new_string(ctx->guid));
+    json_object_object_add(req, "version", json_object_new_string(ctx->cfg.client_version));
+    json_object_object_add(req, "token", json_object_new_string(ctx->acct.token));
+    json_object_object_add(req, "userId", json_object_new_string(ctx->acct.uid));
+    json_object_object_add(req, "userType", json_object_new_int(1));
     json_object_object_add(req, "gameId", json_object_new_int(game_id));
-    json_object_object_add(req, "game_id", json_object_new_int(game_id));
+    json_object_object_add(req, "game_id", json_object_new_int(game_id)); /* 兼容旧端点 */
     json_object_object_add(req, "gameName", json_object_new_string(ctx->accel.game_name));
     json_object_object_add(req, "gameAreaId", json_object_new_int(area_id));
-    json_object_object_add(req, "areaId", json_object_new_int(area_id));
+    json_object_object_add(req, "areaId", json_object_new_int(area_id)); /* 兼容旧端点 */
     json_object_object_add(req, "nodeId", json_object_new_int(node_id));
-    json_object_object_add(req, "node_id", json_object_new_int(node_id));
+    json_object_object_add(req, "node_id", json_object_new_int(node_id)); /* 兼容旧端点 */
     json_object_object_add(req, "nodeIp", json_object_new_string(node_ip));
     json_object_object_add(req, "nodeName", json_object_new_string(node_name));
     json_object_object_add(req, "nodeMachineId", json_object_new_string(machine_id));
     json_object_object_add(req, "publicIp", json_object_new_string(""));
-    json_object_object_add(req, "osVersion", json_object_new_string("OpenWrt"));
+    json_object_object_add(req, "osVersion", json_object_new_string(ctx->cfg.client_version));
+    json_object_object_add(req, "mode", json_object_new_int(4));
+    akd_verify_sign(ctx, req, game_id, area_id, node_id, node_name, node_ip, machine_id);
 
     char err[AKD_STR] = {0};
     json_object *root = NULL;
+    akd_log(ctx, "[verify] 请求 url=%s appType=%d body=%s", ctx->cfg.url_verify,
+            app_type, json_object_to_json_string(req));
     int rc = akd_api_call(ctx, "POST", ctx->cfg.url_verify, req, &root, err, sizeof(err));
     json_object_put(req);
     if (rc != 0) {
+        /* 即使未开 debug 也输出一行：code:-1 时用户从 logread 能直接看到原因，
+         * 不必反复勾选"调试日志"再复现。完整响应体由 http.c 的 API fail 日志记录。 */
+        fprintf(stderr, "[akd][verify] 失败 game=%d area=%d node=%d appType=%d line=%s reason=%s\n",
+                game_id, area_id, node_id, app_type, ctx->accel.line, err);
+        akd_log(ctx, "accel verify failed: game=%d area=%d node=%d appType=%d line=%s url=%s err=%s",
+                game_id, area_id, node_id, app_type, ctx->accel.line, ctx->cfg.url_verify, err);
         copy_msg(msg, msg_size, err[0] ? err : "加速鉴权失败");
         return -1;
+    }
+
+    /* 成功时只记响应字段名（不记值，避免 password 进 syslog），
+     * 便于定位 user/password 之外的隐藏字段（对齐 Go "[verify] 响应字段"）。 */
+    {
+        json_object *scope = root;
+        json_object *data = NULL;
+        if (json_object_object_get_ex(root, "data", &data) && data &&
+            json_object_is_type(data, json_type_object)) {
+            scope = data;
+        }
+        char keys[512] = {0};
+        size_t kp = 0;
+        json_object_object_foreach(scope, key, val) {
+            (void)val;
+            int w = snprintf(keys + kp, sizeof(keys) - kp, "%s%s", kp ? "," : "", key);
+            if (w <= 0 || (size_t)w >= sizeof(keys) - kp) {
+                break;
+            }
+            kp += (size_t)w;
+        }
+        akd_log(ctx, "[verify] 响应字段：%s", keys);
     }
 
     json_object *data = NULL;
@@ -111,13 +243,17 @@ int akd_accel_start(akd_ctx_t *ctx, json_object *req, json_object **out, char *m
 
     int game_id = (int)akd_json_long(req, "game_id", 0);
     int area_id = (int)akd_json_long(req, "area_id", 0);
-    int node_id = (int)akd_json_long(req, "node_id", 0);
+    /* 保留前端原始 node_id：全区服为 0，幂等判断要用它（自动选点后的
+     * 具体 id 每次可能不同，不能拿来判断"是否同一目标"）。对齐 Go
+     * accelStart 的 (nodeID <= 0 || cur.NodeID == nodeID)。 */
+    int req_node_id = (int)akd_json_long(req, "node_id", 0);
+    int node_id = req_node_id;
+    /* app_type：0/2=模拟器主机端（默认），1=PC 客户端游戏；透传 verify。
+     * Go 版前端对 Steam 类游戏传 1，其余默认 2，否则服务端拒「暂无权限」。 */
+    int app_type = (int)akd_json_long(req, "app_type",
+                      (int)akd_json_long(req, "appType", 0));
     if (game_id <= 0) {
         copy_msg(msg, msg_size, "缺少 game_id");
-        return -1;
-    }
-    if (node_id <= 0) {
-        copy_msg(msg, msg_size, "缺少 node_id");
         return -1;
     }
 
@@ -128,6 +264,13 @@ int akd_accel_start(akd_ctx_t *ctx, json_object *req, json_object **out, char *m
     akd_json_str(req, "area_name", area_name, sizeof(area_name));
     /* 线路标识（普通 normal / 独享 exip）：前端切换区服时按它过滤节点列表 */
     akd_json_str(req, "line", line, sizeof(line));
+    /* 对齐 Go accelStart：非 exip 一律归一化为 normal。独享节点在 exip
+     * 列表（game_speed_ip），普通节点在 normal 列表（server_to_node），
+     * 节点查找必须按线路走对列表，否则独享节点一律"未找到指定节点"。 */
+    if (strcmp(line, "exip") != 0) {
+        snprintf(line, sizeof(line), "normal");
+    }
+    int exip = (strcmp(line, "exip") == 0) ? 1 : 0;
 
     /* OpenWrt 按源设备识别流量（替代 Windows 的 process_name 进程白名单）。
      * 前端 accel/start 会带 device_key/ip/mac/name/kind，存进 accel 供分流与状态用。
@@ -168,8 +311,10 @@ int akd_accel_start(akd_ctx_t *ctx, json_object *req, json_object **out, char *m
 
     pthread_mutex_lock(&ctx->lock);
     if (ctx->accel.running) {
+        /* 全区服（原始 node_id=0）不指定节点：同游戏/区服即同一目标，
+         * 重复点加速绝不重建隧道（节点由后端自动选，两次可能不同属正常）。 */
         bool same = ctx->accel.game_id == game_id && ctx->accel.area_id == area_id &&
-                    ctx->accel.node_id == node_id;
+                    (req_node_id <= 0 || ctx->accel.node_id == node_id);
         if (same) {
             json_object *info = json_object_new_object();
             json_object_object_add(info, "already", json_object_new_boolean(true));
@@ -197,9 +342,31 @@ int akd_accel_start(akd_ctx_t *ctx, json_object *req, json_object **out, char *m
         akd_accel_stop(ctx, smsg, sizeof(smsg)); /* 上报旧项时长/流量，并清空加速态 */
     }
 
+    /* 全区服游戏：官方 UI 文案为「全区服加速，无需选择区服节点」，前端发
+     * node_id=0。Go 版此时 autoPickNode 按实测延迟自动择优（多次加速 nodeid
+     * 各不相同）；旧 C 版直接硬拦报"缺少 node_id"。按 Go 已验证行为：
+     * 取对应线路的节点列表后并发探测选延迟最低的节点。
+     * 放在幂等判断之后：重复点加速不会重复探测，也不会误判成切换。 */
+    if (node_id <= 0) {
+        json_object *cand_nodes = NULL;
+        char nmsg[AKD_STR] = {0};
+        if (akd_node_list(ctx, game_id, area_id, exip, &cand_nodes, nmsg, sizeof(nmsg)) != 0) {
+            copy_msg(msg, msg_size, nmsg[0] ? nmsg : "全区服自动选点失败：节点列表获取失败");
+            return -1;
+        }
+        node_id = akd_node_auto_pick(ctx, cand_nodes);
+        json_object_put(cand_nodes);
+        if (node_id <= 0) {
+            copy_msg(msg, msg_size, "全区服自动选点失败：该区服暂无可用节点");
+            return -1;
+        }
+        akd_log(ctx, "全区服自动选点：game=%d area=%d line=%s → node=%d",
+                game_id, area_id, line, node_id);
+    }
+
     akd_node_t node;
     char err[AKD_STR] = {0};
-    if (akd_node_find(ctx, game_id, area_id, node_id, &node, err, sizeof(err)) != 0) {
+    if (akd_node_find(ctx, game_id, area_id, node_id, exip, &node, err, sizeof(err)) != 0) {
         copy_msg(msg, msg_size, err[0] ? err : "节点不存在");
         return -1;
     }
@@ -227,7 +394,7 @@ int akd_accel_start(akd_ctx_t *ctx, json_object *req, json_object **out, char *m
     pthread_mutex_unlock(&ctx->lock);
 
     if (akd_accel_verify(ctx, game_id, area_id, node.node_id, node.node_name,
-                         node.node_ip, node.machine_id, err, sizeof(err)) != 0) {
+                         node.node_ip, node.machine_id, app_type, err, sizeof(err)) != 0) {
         pthread_mutex_lock(&ctx->lock);
         ctx->accel.node_ip[0] = '\0';
         ctx->accel.tcp_port = 0;

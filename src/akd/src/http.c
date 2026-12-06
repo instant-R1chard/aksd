@@ -290,23 +290,68 @@ static void pick_error(json_object *root, char *err, size_t err_size)
     }
     err[0] = '\0';
     const char *keys[] = {"msg", "errmsg", "message", "info", "result", NULL};
+    const char *nested[] = {"data", "result", NULL};
+    char found[AKD_STR] = {0};
+
+    /* 先顶层、再 data/result 一层：上游错误文案常藏在嵌套对象里 */
     for (int i = 0; keys[i]; i++) {
         json_object *v = NULL;
         if (json_object_object_get_ex(root, keys[i], &v) && v &&
             json_object_is_type(v, json_type_string)) {
             const char *s = json_object_get_string(v);
             if (s && *s) {
-                snprintf(err, err_size, "%s", s);
-                return;
+                snprintf(found, sizeof(found), "%s", s);
+                break;
             }
         }
     }
+    if (!found[0]) {
+        for (int j = 0; nested[j]; j++) {
+            json_object *o = NULL;
+            if (!json_object_object_get_ex(root, nested[j], &o) || !o ||
+                !json_object_is_type(o, json_type_object)) {
+                continue;
+            }
+            for (int i = 0; keys[i]; i++) {
+                json_object *v = NULL;
+                if (json_object_object_get_ex(o, keys[i], &v) && v &&
+                    json_object_is_type(v, json_type_string)) {
+                    const char *s = json_object_get_string(v);
+                    if (s && *s) {
+                        snprintf(found, sizeof(found), "%s", s);
+                        break;
+                    }
+                }
+            }
+            if (found[0]) {
+                break;
+            }
+        }
+    }
+
     long code = akd_json_long(root, "code", -1);
     long errcode = akd_json_long(root, "errorcode", -1);
+    if (found[0]) {
+        /* 有服务端文案就带上错误码，别让用户只看到一句没头没脑的文案 */
+        if (errcode > 0) {
+            snprintf(err, err_size, "%s（errorcode：%ld）", found, errcode);
+        } else if (code >= 0 && code != 1 && code != 200) {
+            snprintf(err, err_size, "%s（code：%ld）", found, code);
+        } else {
+            snprintf(err, err_size, "%s", found);
+        }
+        return;
+    }
     if (errcode > 0) {
         snprintf(err, err_size, "接口调用失败，errorcode：%ld", errcode);
-    } else {
+    } else if (code >= 0) {
         snprintf(err, err_size, "接口调用失败，code：%ld", code);
+    } else {
+        /* 连 code 都没有：把上游原始响应摘出来。前端以前只看到 code:-1，
+         * 完全不知道服务端到底回了什么（独享线路 verify 失败即此情形）。 */
+        const char *raw = json_object_to_json_string(root);
+        snprintf(err, err_size, "接口调用失败（上游响应无 code 字段）：%.140s",
+                 raw ? raw : "");
     }
 }
 

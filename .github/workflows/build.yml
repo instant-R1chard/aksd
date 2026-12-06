@@ -168,7 +168,7 @@ jobs:
           mkdir -p out
           find "$SDK/bin/packages" -type f \
             \( -name 'akd_*.ipk' -o -name 'akd-*.apk' \
-               -o -name 'luci-app-akd*.ipk' -o -name 'luci-app-akd*.apk' \) \
+               -o -name 'luci-app-akspeedy*.ipk' -o -name 'luci-app-akspeedy*.apk' \) \
             -exec cp -v {} out/ \;
           if [ -z "$(ls -A out 2>/dev/null)" ]; then
             echo "::error::没有生成 ipk/apk，检查上方 make 日志"
@@ -267,7 +267,7 @@ jobs:
           mkdir -p out
           find "$SDK/bin/packages" -type f \
             \( -name 'akd_*.ipk' -o -name 'akd-*.apk' \
-               -o -name 'luci-app-akd*.ipk' -o -name 'luci-app-akd*.apk' \) \
+               -o -name 'luci-app-akspeedy*.ipk' -o -name 'luci-app-akspeedy*.apk' \) \
             -exec cp -v {} out/ \;
           if [ -z "$(ls -A out 2>/dev/null)" ]; then
             echo "::error::没有生成 ipk/apk，检查上方 make 日志"
@@ -351,8 +351,9 @@ jobs:
           fi
           echo "已创建 Release $TAG (id=$RID)"
 
-          # 产物文件名已由 collect-artifacts.sh 扁平化为唯一名（含 mgr/ver/slug），
-          # 直接按 basename 上传即可，不会同名冲突。
+          # collect-artifacts.sh 已按 target 打成 akd-<mgr>-<ver>-<slug>.tar.gz，
+          # 每个压缩包内含该架构的 akd + luci-app-akspeedy 两个包；SHA256SUMS
+          # 覆盖全部 tar.gz。文件名唯一，按 basename 上传即可，无 422 冲突。
           for f in "${FILES[@]}"; do
             name=$(basename "$f")
             code=$(curl -sS -H "$AUTH" -H "Content-Type: application/octet-stream" \

@@ -48,6 +48,7 @@ set(AKD_SOURCES
     src/api_auth.c
     src/api_game.c
     src/api_node.c
+    src/md5.c
     src/accel.c
     src/socks5.c
     src/udp.c

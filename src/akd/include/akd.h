@@ -363,15 +363,18 @@ typedef struct {
     int udp_protect_port;
 } akd_node_t;
 
-int  akd_node_find(akd_ctx_t *ctx, int game_id, int area_id, int node_id, akd_node_t *out,
-                   char *msg, size_t msg_size);
+/* exip：0=普通线路列表，1=独享 IP 线路列表。独享节点的 id/name/ip 与普通不同，
+ * 必须按线路查对应列表，否则会误报"未找到指定节点"。 */
+int  akd_node_find(akd_ctx_t *ctx, int game_id, int area_id, int node_id, int exip,
+                   akd_node_t *out, char *msg, size_t msg_size);
 void akd_node_fill(json_object *node, akd_node_t *out);
 
 /* ---------------------------------------------------------------- accel */
 
+/* app_type：0/2=模拟器主机端（默认），1=PC 客户端游戏；与 Go accelVerify 对齐。 */
 int  akd_accel_verify(akd_ctx_t *ctx, int game_id, int area_id, int node_id,
                       const char *node_name, const char *node_ip, const char *machine_id,
-                      char *msg, size_t msg_size);
+                      int app_type, char *msg, size_t msg_size);
 int  akd_accel_start(akd_ctx_t *ctx, json_object *req, json_object **out, char *msg, size_t msg_size);
 int  akd_accel_stop(akd_ctx_t *ctx, char *msg, size_t msg_size);
 void akd_accel_status(akd_ctx_t *ctx, json_object *out);
@@ -512,6 +515,9 @@ json_object *akd_node_ping(akd_ctx_t *ctx, json_object *req);
 json_object *akd_latency_snapshot(akd_ctx_t *ctx);
 /* 单目标 TCP 握手耗时（ms），失败 -1。供加速启动的节点预热握手复用。 */
 long akd_tcp_probe_ms(const char *ip, int port);
+/* 全区服自动选点（对齐 Go autoPickNode）：取列表前 10 个候选并发探测，
+ * 返回延迟最低的 node_id；全部失败时回退列表首个可用节点，空列表返回 0。 */
+int akd_node_auto_pick(akd_ctx_t *ctx, json_object *nodes);
 
 /* ---------------------------------------------------------------- rpc */
 
