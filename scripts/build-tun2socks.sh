@@ -71,14 +71,20 @@ env \
     GOMIPS="${GOMIPS:-}" \
     go install -trimpath -ldflags "$LDFLAGS" "${MODULE}@${VERSION}"
 
-# go install 交叉编译时会把二进制放到 bin/<GOOS>_<GOARCH>/ 下，避免覆盖本机架构。
-BIN="$GOPATH_TMP/bin/${GOOS}_${GOARCH}/tun2socks"
-# Windows 本地交叉编译时 Go 写出的文件可能没有 x 位；只检查文件存在，
-# 最终产物会在下面 chmod 0755。CI/Linux 下同样适用。
-if [ ! -f "$BIN" ]; then
-    echo "::error::go install 未生成 $BIN" >&2
+# 目标架构与 runner 相同时，go install 输出到 bin/tun2socks；
+# 真正交叉编译时输出到 bin/<GOOS>_<GOARCH>/tun2socks。两者都要兼容。
+BIN_NATIVE="$GOPATH_TMP/bin/tun2socks"
+BIN_CROSS="$GOPATH_TMP/bin/${GOOS}_${GOARCH}/tun2socks"
+if [ -f "$BIN_NATIVE" ]; then
+    BIN="$BIN_NATIVE"
+elif [ -f "$BIN_CROSS" ]; then
+    BIN="$BIN_CROSS"
+else
+    echo "::error::go install 未生成 tun2socks (checked $BIN_NATIVE and $BIN_CROSS)" >&2
     exit 1
 fi
+# Windows 本地交叉编译时 Go 写出的文件可能没有 x 位；只检查文件存在，
+# 最终产物会在下面 chmod 0755。CI/Linux 下同样适用。
 
 cp "$BIN" "$OUT"
 chmod 0755 "$OUT"
