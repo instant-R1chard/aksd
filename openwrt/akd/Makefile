@@ -30,7 +30,7 @@ define Package/akd
   SECTION:=net
   CATEGORY:=Network
   TITLE:=AK accelerator core daemon (akd)
-  DEPENDS:=+libcurl +libjson-c +ca-bundle +libatomic
+  DEPENDS:=+libcurl +libjson-c +ca-bundle +libatomic +kmod-tun
 endef
 
 define Package/akd/description
@@ -42,6 +42,10 @@ endef
 define Build/Prepare
 	$(INSTALL_DIR) $(PKG_BUILD_DIR)
 	$(CP) ./src/. $(PKG_BUILD_DIR)/
+	# tun2socks 由 CI 按 target 交叉编译后放进包目录；缺失就直接失败，
+	# 避免再产出只能在用户自行安装 tun2socks 后才能工作的半成品包。
+	@[ -f ./tun2socks ] || { echo "missing bundled tun2socks binary" >&2; exit 1; }
+	$(INSTALL_BIN) ./tun2socks $(PKG_BUILD_DIR)/tun2socks
 endef
 
 # 直接用 SDK 的交叉编译器，避免依赖 SDK 是否自带 cmake
@@ -64,6 +68,10 @@ endef
 define Package/akd/install
 	$(INSTALL_DIR) $(1)/usr/sbin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/akd $(1)/usr/sbin/akd
+
+	# 内置 tun2socks：放私有路径，避免污染 PATH，也避免和用户自装版本混用。
+	$(INSTALL_DIR) $(1)/usr/libexec
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/tun2socks $(1)/usr/libexec/akd-tun2socks
 
 	$(INSTALL_DIR) $(1)/usr/share/akd/www
 	$(CP) $(PKG_BUILD_DIR)/www/. $(1)/usr/share/akd/www/

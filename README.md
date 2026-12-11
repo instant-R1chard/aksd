@@ -112,7 +112,10 @@ UCI 选项（`/etc/config/akd`）：
 3. 点击「开始加速」：先调用 verify 鉴权，拿到上游 SOCKS5 凭据后启动本地 SOCKS5。
 4. 将需要加速的设备/应用指向路由器 `socks5://<router>:1080`。
 
-数据面仅支持 TCP CONNECT（SOCKS5），不实现 UDP 与 tun2socks。
+本地 SOCKS5 同时支持 TCP CONNECT 与 UDP ASSOCIATE；OpenWrt 包内置 tun2socks
+（`CGO_ENABLED=0` 静态二进制，按目标架构随包编译），由 `nft` 打标 + 策略路由把绑定设备的
+TCP/UDP 流量送入 `akd0 → tun2socks → 本地 SOCKS5`。`planned` 状态表示引流规则未下发，
+此时 UDP 不会被加速，界面会如实显示 `UDP: none`。
 
 ## Windows 调试
 

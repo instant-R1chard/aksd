@@ -45,7 +45,7 @@
 ┌──────────────────────────▼────────────────────────────────────┐
 │ L2 运行环境                                                    │
 │   Windows：wintun.dll + 内嵌 gVisor + 路由表                   │
-│   OpenWrt：外部 tun2socks + nft 打标 + ip rule 策略路由        │
+│   OpenWrt：内置 tun2socks + nft 打标 + ip rule 策略路由        │
 └───────────────────────────────────────────────────────────────┘
 ```
 
@@ -133,7 +133,8 @@ type divertBackend interface {
 
 均为 `-trimpath -ldflags "-s -w"` 的**静态**二进制，不依赖 target libc。
 Linux 产物比 Windows 小 3.4 MB —— gVisor 与 wintun 只编进 Windows 构建，
-OpenWrt 侧走外部 tun2socks，因此**不存在 gVisor 在 mips 上的兼容性风险**。
+OpenWrt 侧使用随包发布的独立 tun2socks 静态二进制（不是内嵌库），
+因此**不存在 gVisor 在 mips 上的兼容性风险**。
 
 ## 8. OpenWrt 打包（建议）
 

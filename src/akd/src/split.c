@@ -38,6 +38,8 @@
 #define AKD_ROUTE_TABLE 100
 #define AKD_FW_MARK     1
 #define AKD_TUN_LOG     "/tmp/akd_tun2socks.log"
+#define AKD_TUN2SOCKS_BIN "/usr/libexec/akd-tun2socks"
+#define AKD_TUN2SOCKS_PID "/tmp/akd_tun2socks.pid"
 #define AKD_REDSOCKS_CONF "/tmp/akd_redsocks.conf"
 
 /* 最近一次下发结论。自有锁，避免和 ctx->lock 形成锁环（status 轮询会读）。 */
@@ -68,6 +70,17 @@ static bool has_binary(const char *name)
     return false;
 }
 
+/* 优先用随 akd 包发布的私有二进制；PATH 中的 tun2socks 只作回退。
+ * 返回的是执行命令，而不是展示文案：绝对路径保证不会误用同名脚本。 */
+static const char *tun2socks_bin(void)
+{
+    if (access(AKD_TUN2SOCKS_BIN, X_OK) == 0)
+        return AKD_TUN2SOCKS_BIN;
+    if (has_binary("tun2socks"))
+        return "tun2socks";
+    return NULL;
+}
+
 static int run_cmd_quiet(const char *cmd)
 {
     /* 命令全部由 akd 内部拼装；dev_ip/node_ip 在下发前经 inet_pton 校验，
@@ -94,7 +107,7 @@ bool akd_split_caps(akd_ctx_t *ctx, char *note, size_t note_size)
 {
     (void)ctx;
     bool root = (geteuid() == 0);
-    bool tun_dev, tun2socks, nft, ip, redsocks;
+    bool tun_dev, t2s_ok, nft, ip, redsocks;
 
     if (note && note_size) note[0] = '\0';
     if (!root) {
@@ -107,21 +120,21 @@ bool akd_split_caps(akd_ctx_t *ctx, char *note, size_t note_size)
         return false;
     }
     tun_dev = file_exists("/dev/net/tun");
-    tun2socks = has_binary("tun2socks");
+    t2s_ok = (tun2socks_bin() != NULL);
     ip = has_binary("ip");
     redsocks = has_binary("redsocks");
 
-    if (tun_dev && tun2socks && ip) {
+    if (tun_dev && t2s_ok && ip) {
         if (note) snprintf(note, note_size, "ok: tun（TCP+UDP 全覆盖，支持主机 UDP 联机）");
         return true;
     }
     if (redsocks) {
         if (note) snprintf(note, note_size,
-                           "ok: redirect（仅 TCP；缺 kmod-tun/tun2socks，主机 UDP 联机不会被加速）");
+                           "ok: redirect（仅 TCP；内置 tun2socks 不可用，主机 UDP 联机不会被加速）");
         return true;
     }
     if (note) snprintf(note, note_size,
-                       "缺少 tun2socks / redsocks（opkg install tun2socks 或 redsocks）");
+                       "缺少 tun2socks / redsocks（请安装内置 tun2socks 的 akd 包，或自行提供 redsocks）");
     return false;
 }
 
@@ -130,13 +143,21 @@ bool akd_split_caps(akd_ctx_t *ctx, char *note, size_t note_size)
 static int start_tun2socks(akd_ctx_t *ctx)
 {
     char cmd[AKD_URL] = {0};
+    const char *bin = tun2socks_bin();
 
-    /* 幂等：先停旧进程（上次异常退出残留） */
+    if (!bin) return -1;
+
+    /* 幂等：先停旧进程（上次异常退出残留）。
+     * 私有路径的进程名是 akd-tun2socks，旧版外部进程名是 tun2socks，两者都清。 */
+    run_cmd_quiet("killall akd-tun2socks 2>/dev/null");
     run_cmd_quiet("killall tun2socks 2>/dev/null");
 
+    /* $! 是后台进程 PID；写 PID 文件，停止时精确 kill，不再误伤其它进程。 */
     snprintf(cmd, sizeof(cmd),
-             "tun2socks -device tun://%s -proxy socks5://127.0.0.1:%d -loglevel warning >%s 2>&1 &",
-             AKD_TUN_DEV, ctx->cfg.socks_port, AKD_TUN_LOG);
+             "kill $(cat %s 2>/dev/null) 2>/dev/null; "
+             "%s -device tun://%s -proxy socks5://127.0.0.1:%d -loglevel warn >%s 2>&1 & echo $! > %s",
+             AKD_TUN2SOCKS_PID, bin, AKD_TUN_DEV, ctx->cfg.socks_port,
+             AKD_TUN_LOG, AKD_TUN2SOCKS_PID);
     if (system(cmd) != 0) return -1;
 
     /* 等设备出现（tun2socks 建设备需要一点时间） */
@@ -290,7 +311,7 @@ int akd_split_apply(akd_ctx_t *ctx, const char *dev_ip, const char *node_ip,
     bool root = (geteuid() == 0);
     bool nft = has_binary("nft");
     bool tun_ok = root && nft && has_binary("ip") &&
-                  file_exists("/dev/net/tun") && has_binary("tun2socks");
+                  file_exists("/dev/net/tun") && tun2socks_bin() != NULL;
     bool redirect_ok = root && nft && has_binary("redsocks");
 
     const char *use_mode = "planned";
@@ -310,7 +331,8 @@ int akd_split_apply(akd_ctx_t *ctx, const char *dev_ip, const char *node_ip,
     } else {
         char capnote[256] = {0};
         akd_split_caps(ctx, capnote, sizeof(capnote));
-        snprintf(use_note, sizeof(use_note), "导流规则未生效：%s", capnote);
+        /* 不加"导流规则未生效"前缀：前端 toast 会统一加；两处都加会重复。 */
+        snprintf(use_note, sizeof(use_note), "%s", capnote);
     }
 
     if (mode) snprintf(mode, mode_size, "%s", use_mode);
@@ -343,6 +365,10 @@ void akd_split_clear(akd_ctx_t *ctx)
     run_cmd_quiet(cmd);
     snprintf(cmd, sizeof(cmd), "ip link del %s 2>/dev/null", AKD_TUN_DEV);
     run_cmd_quiet(cmd);
+    /* 先按 PID 精确停止我们启动的 tun2socks，再兜底清掉旧版/残留进程。 */
+    run_cmd_quiet("kill $(cat " AKD_TUN2SOCKS_PID " 2>/dev/null) 2>/dev/null");
+    unlink(AKD_TUN2SOCKS_PID);
+    run_cmd_quiet("killall akd-tun2socks 2>/dev/null");
     run_cmd_quiet("killall tun2socks 2>/dev/null");
     run_cmd_quiet("killall redsocks 2>/dev/null");
     unlink(AKD_REDSOCKS_CONF);

@@ -18,6 +18,7 @@ on:
       - 'config/**'
       - 'scripts/**'
       - '.github/workflows/build.yml'
+      - '.github/actions/**'
 
 concurrency:
   group: build-${{ github.ref }}
@@ -155,12 +156,18 @@ jobs:
           restore-keys: |
             ccache-${{ matrix.manager }}-${{ matrix.version }}-${{ matrix.slug }}-
 
+      # tun2socks 官方 feed 不稳定存在，随 akd 包自带；这里按当前 target 交叉编译。
+      - name: 编译内置 tun2socks
+        uses: ./.github/actions/build-tun2socks
+        with:
+          slug: ${{ matrix.slug }}
+
       - name: 装配并编译
         env:
           VERSION: ${{ matrix.version }}
           CCACHE_DIR: ${{ runner.temp }}/ccache
           CCACHE_MAXSIZE: 512M
-        run: bash scripts/build-package.sh "$SDK" "$GITHUB_WORKSPACE"
+        run: bash scripts/build-package.sh "$SDK" "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/tun2socks/tun2socks"
 
       - name: 收集并校验产物
         run: |
@@ -254,12 +261,18 @@ jobs:
           restore-keys: |
             ccache-${{ matrix.manager }}-${{ matrix.version }}-${{ matrix.slug }}-
 
+      # tun2socks 官方 feed 不稳定存在，随 akd 包自带；这里按当前 target 交叉编译。
+      - name: 编译内置 tun2socks
+        uses: ./.github/actions/build-tun2socks
+        with:
+          slug: ${{ matrix.slug }}
+
       - name: 装配并编译
         env:
           VERSION: ${{ matrix.version }}
           CCACHE_DIR: ${{ runner.temp }}/ccache
           CCACHE_MAXSIZE: 512M
-        run: bash scripts/build-package.sh "$SDK" "$GITHUB_WORKSPACE"
+        run: bash scripts/build-package.sh "$SDK" "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/tun2socks/tun2socks"
 
       - name: 收集并校验产物
         run: |

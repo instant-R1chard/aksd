@@ -197,7 +197,8 @@ go c.warmNode() // 启动即建连：节点/凭据有问题必须在玩家进游
    ```
    DEPENDS:=+kmod-tun +ip-full +nftables +kmod-nft-nat
    ```
-   `tun2socks` 在官方 feed 里没有稳定包，建议把静态二进制直接打进包（`$(INSTALL_BIN) tun2socks $(1)/usr/bin/`）。
+   `tun2socks` 在官方 feed 里没有稳定包；已改为 CI 按 target 交叉编译固定版本，
+   安装到 `/usr/libexec/akd-tun2socks`，C 版 `split.c` 优先调用该内置路径。
 3. **桥名/表号/标记写死**。`tun.go`、`forward.go` 里 `iifname "br-lan"` 是硬编码，部分固件是 `br-lan` 之外的桥名（如 `br0`、`lan`）。应提到配置项（`lan_if`），UCI 与 `akd.json` 都要能改。
 
 ### 6.2 真机操作顺序

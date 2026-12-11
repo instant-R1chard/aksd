@@ -6,6 +6,15 @@ set -euo pipefail
 
 SDK="$1"
 WS="$2"
+# tun2socks 二进制由 scripts/build-tun2socks.sh 按 target 交叉编译后传入。
+# 默认路径兼容本地调试；CI 会显式传第三个参数。
+TUN2SOCKS_BIN="${3:-$WS/tun2socks/tun2socks}"
+
+if [ ! -s "$TUN2SOCKS_BIN" ]; then
+    echo "error: tun2socks binary not found or empty: $TUN2SOCKS_BIN" >&2
+    echo "run: bash scripts/build-tun2socks.sh <slug> <output>" >&2
+    exit 1
+fi
 
 mkdir -p "$SDK/package/akd" "$SDK/package/luci-app-akspeedy"
 
@@ -13,6 +22,8 @@ mkdir -p "$SDK/package/akd" "$SDK/package/luci-app-akspeedy"
 cp    "$WS/openwrt/akd/Makefile"          "$SDK/package/akd/Makefile"
 cp -R "$WS/openwrt/akd/files"             "$SDK/package/akd/files"
 cp -R "$WS/src/akd"                       "$SDK/package/akd/src"
+# 随 akd 包安装到 /usr/libexec/akd-tun2socks；不依赖用户软件源。
+cp    "$TUN2SOCKS_BIN"                    "$SDK/package/akd/tun2socks"
 # LuCI 包：菜单 / ACL / 视图，二进制由 akd 包提供
 cp    "$WS/openwrt/luci-app-akspeedy/Makefile" "$SDK/package/luci-app-akspeedy/Makefile"
 cp -R "$WS/luci/root"                     "$SDK/package/luci-app-akspeedy/luci-root"

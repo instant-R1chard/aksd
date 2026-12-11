@@ -443,23 +443,23 @@ int akd_accel_start(akd_ctx_t *ctx, json_object *req, json_object **out, char *m
         snprintf(ctx->accel.forward_mode, sizeof(ctx->accel.forward_mode), "%s", fm);
         snprintf(ctx->accel.forward_plane, sizeof(ctx->accel.forward_plane), "%s", fp);
         snprintf(ctx->accel.forward_note, sizeof(ctx->accel.forward_note), "%s", fnote);
-        /* UDP 结论：走 a5 5a 私有帧数据面（直发节点 9999/UDP），不再依赖节点
-         * 的标准 SOCKS5 UDP 中继端点。分流面决定 UDP 包能否到达本地 SOCKS5：
-         * TUN 覆盖 TCP/UDP/ICMP，REDIRECT 只改 TCP、UDP 进不了隧道。 */
-        if (akd_udp_relay_ready(ctx)) {
-            if (strcmp(fp, "tun") == 0) {
-                snprintf(ctx->accel.udp_verdict, sizeof(ctx->accel.udp_verdict), "supported");
+        /* UDP 结论：私有帧数据面（节点 9999/UDP）只是必要条件，分流面才是充分条件。
+         * 只有 active + tun 才能让游戏 UDP 经 tun2socks → 本地 SOCKS5 → 私有帧进隧道；
+         * planned/redirect 时即使 relay 就绪也不能标 supported，否则前端会误报加速成功。 */
+        if (akd_udp_relay_ready(ctx) && strcmp(fm, "active") == 0 && strcmp(fp, "tun") == 0) {
+            snprintf(ctx->accel.udp_verdict, sizeof(ctx->accel.udp_verdict), "supported");
+            snprintf(ctx->accel.udp_note, sizeof(ctx->accel.udp_note),
+                     "私有帧数据面就绪：tun2socks → 本地 SOCKS5 UDP ASSOCIATE → 节点 9999/UDP；%s",
+                     akd_udp_relay_note(ctx));
+        } else if (akd_udp_relay_ready(ctx)) {
+            snprintf(ctx->accel.udp_verdict, sizeof(ctx->accel.udp_verdict), "none");
+            if (fp[0]) {
                 snprintf(ctx->accel.udp_note, sizeof(ctx->accel.udp_note),
-                         "私有帧数据面就绪：tun2socks → 本地 SOCKS5 UDP ASSOCIATE → 节点 9999/UDP；%s",
-                         akd_udp_relay_note(ctx));
-            } else if (fp[0]) {
-                snprintf(ctx->accel.udp_verdict, sizeof(ctx->accel.udp_verdict), "none");
-                snprintf(ctx->accel.udp_note, sizeof(ctx->accel.udp_note),
-                         "私有帧数据面已就绪，但 %s 分流面只覆盖 TCP，UDP 包到不了本地 SOCKS5；需启用 tun2socks", fp);
+                         "私有帧数据面已就绪，但 %s 分流面不是 tun，UDP 包到不了本地 SOCKS5；%s",
+                         fp, fnote);
             } else {
-                snprintf(ctx->accel.udp_verdict, sizeof(ctx->accel.udp_verdict), "supported");
                 snprintf(ctx->accel.udp_note, sizeof(ctx->accel.udp_note),
-                         "私有帧数据面就绪（节点 9999/UDP），但分流未下发，需按设备引流才能让 UDP 进入隧道");
+                         "私有帧数据面就绪（节点 9999/UDP），但引流规则未下发：%s", fnote);
             }
         } else {
             snprintf(ctx->accel.udp_verdict, sizeof(ctx->accel.udp_verdict), "none");
