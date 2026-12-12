@@ -705,6 +705,9 @@ return view.extend({
 				if (!r || !r.ok) throw new Error((r && r.message) || '节点加载失败');
 				S.nodes = collectNodes(r.data, [], {});
 				renderNodes();
+				/* 选区服后自动测速该区服节点（用户诉求：不必再手动点按钮）。
+				 * 静默执行，不弹窗；竞态由 probeSeq 保护。 */
+				return probeNodes(true);
 			}).catch(function(err) {
 				nodeBox.textContent = '节点加载失败：' + (err && err.message ? err.message : err);
 			});
@@ -733,24 +736,35 @@ return view.extend({
 			renderAccelStatus();
 		}
 
-		function probeNodes() {
+		var probeSeq = 0;  /* 竞态序号：快速切换区服时丢弃过期测速结果 */
+		function probeNodes(silent) {
 			var list = [];
 			for (var i = 0; i < S.nodes.length; i++) {
 				var n = S.nodes[i];
-				if (n.ip) list.push({ id: n.id, ip: n.ip, port: n.tcp_port || 0 });
+				/* 不传死端口：让后端按 9999/5201/443/80 依次回退探测，
+				 * 否则只探单一端口会让大量节点显示"未知"。 */
+				if (n.ip) list.push({ id: n.id, ip: n.ip, port: 0 });
 			}
-			if (!list.length) return notify('没有可测速的节点', 'danger');
+			var seq = ++probeSeq;
+			if (!list.length) {
+				if (!silent) notify('没有可测速的节点', 'danger');
+				return;
+			}
+			if (!silent) notify('正在测速 ' + list.length + ' 个节点…');
 			return apiPost(self.port, '/api/node/ping', { nodes: list }).then(function(r) {
+				if (seq !== probeSeq) return;  /* 已被更新的测速/区服取代 */
 				if (!r || !r.ok || !Array.isArray(r.data)) throw new Error((r && r.message) || '测速失败');
 				var dm = {};
 				for (var i = 0; i < r.data.length; i++) dm[r.data[i].id] = Number(r.data[i].delay);
+				var hit = 0;
 				for (var j = 0; j < S.nodes.length; j++) {
 					var d = dm[S.nodes[j].id];
-					if (d != null && d >= 0) S.nodes[j].delay = String(d);
+					if (d != null && d >= 0) { S.nodes[j].delay = String(d); hit++; }
 				}
 				renderNodes();
-				notify('节点测速完成');
+				if (!silent) notify('节点测速完成：' + hit + '/' + list.length + ' 个可达');
 			}).catch(function(err) {
+				if (seq !== probeSeq) return;
 				notify('节点测速失败：' + (err && err.message ? err.message : err), 'danger');
 			});
 		}
@@ -1010,6 +1024,41 @@ return view.extend({
 			fail: { text: '未通过', color: 'var(--status-danger)' },
 			skip: { text: '不适用', color: 'var(--muted-foreground)' }
 		};
+
+		/* 诊断目标维度一行：label + 可折行长串。超过 foldLimit 项时折叠，
+		 * 点"展开"看全量——避免几十个 /16 段把结论卡片撑破（用户截图问题）。 */
+		function diagKvRow(label, text, foldLimit) {
+			var row = E('div', { class: 'akd-diag-kv' }, [
+				E('span', { class: 'akd-diag-kv-k' }, label + '：')
+			]);
+			if (!text) { row.appendChild(E('span', {}, '—')); return row; }
+			var parts = String(text).split(/[,;]\s*/).filter(function(x) { return x; });
+			var val = E('span', { class: 'akd-diag-kv-v' }, '');
+			if (foldLimit && parts.length > foldLimit) {
+				var collapsed = parts.slice(0, foldLimit).join(', ') + ' …';
+				val.textContent = collapsed;
+				var more = E('button', {
+					type: 'button', class: 'akd-diag-more',
+					click: function(ev) {
+						ev.preventDefault();
+						if (val.textContent === collapsed) {
+							val.textContent = parts.join(', ');
+							more.textContent = '收起';
+						} else {
+							val.textContent = collapsed;
+							more.textContent = '展开全部（' + parts.length + '）';
+						}
+					}
+				}, '展开全部（' + parts.length + '）');
+				row.appendChild(val);
+				row.appendChild(more);
+			} else {
+				val.textContent = String(text);
+				row.appendChild(val);
+			}
+			return row;
+		}
+
 		function refreshDiag() {
 			return apiGet(self.port, '/api/diag').then(function(r) {
 				if (!r || !r.ok || !r.data) {
@@ -1018,20 +1067,24 @@ return view.extend({
 				}
 				var d = r.data;
 				var vmap = {
-					ok:   { t: '加速已真实生效', c: 'var(--status-success)' },
-					warn: { t: '部分环节存疑，请看下方明细', c: 'var(--status-warning)' },
+					ok:   { t: '分层检查通过（流量以下方增量为准）', c: 'var(--status-success)' },
+					warn: { t: '存在存疑项，请看下方明细', c: 'var(--status-warning)' },
 					fail: { t: '加速未真正生效', c: 'var(--status-danger)' }
 				};
 				var v = vmap[d.verdict] || vmap.warn;
 				diagVerdictEl.innerHTML = '<span style="color:' + v.c + '">● ' + v.t + '</span>';
 
-				/* 目标维度：平台 + 平台域名 + 游戏目标段采样（按游戏动态，非写死 Steam） */
+				/* 目标维度：平台 + 平台域名 + 游戏目标段采样（按游戏动态，非写死 Steam）。
+				 * 结构化分行 + 超长折叠 + CSS 自动折行，杜绝长串溢出卡片。 */
 				var t = d.target || {};
-				var tbits = [];
-				if (t.platform) tbits.push('平台：' + esc(t.platform));
-				if (t.platform_domains) tbits.push('平台域名：' + esc(t.platform_domains));
-				if (t.route_samples) tbits.push('游戏目标段：' + esc(t.route_samples));
-				diagTargetEl.textContent = tbits.length ? tbits.join('　') : '当前游戏无平台维度数据（纯客户端游戏）';
+				diagTargetEl.innerHTML = '';
+				if (t.platform || t.platform_domains || t.route_samples) {
+					if (t.platform) diagTargetEl.appendChild(diagKvRow('平台', t.platform, 0));
+					if (t.platform_domains) diagTargetEl.appendChild(diagKvRow('平台域名', t.platform_domains, 8));
+					if (t.route_samples) diagTargetEl.appendChild(diagKvRow('游戏目标段', t.route_samples, 8));
+				} else {
+					diagTargetEl.textContent = '当前游戏无平台维度数据（纯客户端游戏）';
+				}
 
 				/* 检查项 */
 				var rows = [];
@@ -1040,10 +1093,10 @@ return view.extend({
 					var c = checks[i];
 					var sv = DIAG_STATE[c.state] || DIAG_STATE.skip;
 					var note = c.note ? ('　<span style="opacity:.7">' + esc(c.note) + '</span>') : '';
-					rows.push('<div style="padding:6px 0;border-bottom:1px solid var(--border-color,#ddd)">' +
+					rows.push('<div class="akd-diag-check" style="padding:6px 0;border-bottom:1px solid var(--border-color,#ddd)">' +
 						'<span style="color:' + sv.color + '">● ' + sv.text + '</span>　' +
 						esc(c.label) +
-						(c.value ? '　<span style="opacity:.8">' + esc(c.value) + '</span>' : '') +
+						(c.value ? '　<span class="akd-diag-kv-v" style="opacity:.8">' + esc(c.value) + '</span>' : '') +
 						note + '</div>');
 				}
 				diagChecksEl.innerHTML = rows.length ? rows.join('') : '（无检查项）';
@@ -1060,7 +1113,7 @@ return view.extend({
 					var active = (dupt > 0 || ddnt > 0);
 					flowText += '<br>增量（' + dt.toFixed(1) + 's）：↑' + fmtBytes(dupt / dt) + '/s ↓' + fmtBytes(ddnt / dt) + '/s' +
 						'　<span style="color:' + (active ? 'var(--status-success)' : 'var(--status-warning)') + '">' +
-						(active ? '链路确有数据包通过' : '增量为 0：设备可能空闲，请产生真实流量后重测') + '</span>';
+						(active ? '链路确有数据包通过' : '增量为 0：若设备正在上网，说明流量未进隧道（见上方"实际流量"检查项）') + '</span>';
 				} else {
 					flowText += '<br><span style="opacity:.7">再次点击"立即诊断"即可显示增量速率</span>';
 				}
@@ -1231,7 +1284,15 @@ return view.extend({
 			'.akd-step-no{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;' +
 				'border-radius:50%;background:var(--background-color-primary,#e8f2ff);font-size:12px;font-weight:600}',
 			'.akd-step-tools{margin-left:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
-			'.akd-result .cbi-section-descr{margin:4px 0}'
+			'.akd-result .cbi-section-descr{margin:4px 0}',
+			/* 诊断目标维度：长串(域名/IP段)在任意字符折行，杜绝溢出卡片 */
+			'.akd-diag-kv{display:flex;align-items:baseline;gap:4px;margin:3px 0;min-width:0}',
+			'.akd-diag-kv-k{flex:0 0 auto;white-space:nowrap;opacity:.75}',
+			'.akd-diag-kv-v{min-width:0;overflow-wrap:anywhere;word-break:break-word}',
+			'.akd-diag-more{flex:0 0 auto;margin-left:4px;padding:0 6px;cursor:pointer;' +
+				'font-size:12px;background:var(--background-color-secondary,#eee);' +
+				'border:0;border-radius:3px;color:inherit}',
+			'.akd-diag-check .akd-diag-kv-v{display:inline;overflow-wrap:anywhere;word-break:break-word}'
 		].join('\n'));
 
 		/* ---------- 页面组装：LuCI 原生标签页 ---------- */

@@ -7,13 +7,17 @@
  *
  *   1) 数据面：tun2socks 进程、akd0 设备、nft 打标表、ip rule/route 是否真实存在；
  *   2) 转发配置：forward_mode/plane 是否 active/tun；
- *   3) 判区：按当前游戏下发的平台域名，直接向节点 DNS(:5312) 发 DNS A 查询，
- *      解析出的 IP 若落在 chnroute 内则说明判区没跟节点走（"加速了还是国区"）；
+ *   3) 判区：直查【实际注入 SmartDNS 的 cfg.dns_domains】在节点 DNS(:5312) 的解析，
+ *      解析出的 IP 若落在 chnroute 内则说明判区没跟节点走（"加速了还是国区"）。
+ *      注意：不能用 startup 推导的 platform_domains 代替——那是"理论上该测什么"，
+ *      dns.c 真正注入的是 dns_domains，测错对象会放过"注入没生效"这个真因；
  *   4) 流量：返回累计字节，前端按两次采样算增量（硬指标：增量须 > 0）。
+ *      后端另设流量门禁：会话 >10s 且累计 <4KB 时 verdict 降为 warn。
  *
- * 判区目标是按游戏动态的：平台域名来自 yb_new_detail 的 startup 推导（见 api_game.c），
- * route_table_new 采样段一并返回供对照；纯客户端游戏无平台域名时该项标 skip，不误报。
+ * 判区目标以实际配置为准；按游戏动态的 platform_domains / route_table_new 采样段
+ * 一并返回供对照，纯客户端游戏无平台域名时该项不影响判定（判区仍测 dns_domains）。
  *
+ * 总体结论 fail > warn > ok，且 region 为 skip（判区未验证）时不得判为 ok。
  * 所有命令均为只读；DNS 查询直连节点，不经过、也不修改 SmartDNS/mosdns。
  */
 #define _GNU_SOURCE
@@ -218,11 +222,15 @@ json_object *akd_diag_collect(akd_ctx_t *ctx)
     check_add(checks, "forward", "转发模式/数据面", active_tun ? "ok" : "warn", fwd,
               active_tun ? "" : "需 active/tun 才能覆盖 UDP 联机");
 
-    /* 4) 判区：按当前游戏的平台域名直查节点 DNS */
+    /* 4) 判区：直查【实际注入 SmartDNS 的 cfg.dns_domains】在节点 DNS 的解析。
+     * 不能用 platform_domains（从 startup 推导）：那是"这个游戏理论上该测什么"，
+     * 而 dns.c 真正写入 custom.conf、决定出口判区的是 cfg.dns_domains。两者脱节时，
+     * 测前者会放过"注入根本没生效"这个真因（曾出现平台域名为空被 skip、但 Steam -105）。
+     * 游戏维度不丢：platform_domains/route_samples 仍随诊断一并返回供对照。 */
     char first_domain[128] = {0};
-    if (platform_domains[0]) {
-        char buf[512] = {0};
-        snprintf(buf, sizeof(buf), "%s", platform_domains);
+    if (ctx->cfg.dns_domains[0]) {
+        char buf[AKD_STR] = {0};
+        snprintf(buf, sizeof(buf), "%s", ctx->cfg.dns_domains);
         char *save = NULL;
         char *tok = strtok_r(buf, ",; \t", &save);
         if (tok) snprintf(first_domain, sizeof(first_domain), "%s", tok);
@@ -232,8 +240,8 @@ json_object *akd_diag_collect(akd_ctx_t *ctx)
         check_add(checks, "region", "判区（节点DNS）", "skip", "未加速",
                   "开始加速后探测");
     } else if (!first_domain[0] || !diag_safe_domain(first_domain) || !node_ip[0]) {
-        check_add(checks, "region", "判区（节点DNS）", "skip", "不适用",
-                  platform[0] ? "该平台无可探测域名" : "纯客户端游戏，无平台域名");
+        check_add(checks, "region", "判区（节点DNS）", "skip", "未配置域名",
+                  "配置项 dns_domains 为空或非法，判区未验证");
     } else {
         char ip[64] = {0};
         if (dns_query_a(node_ip, ctx->cfg.dns_port, first_domain, ip, sizeof(ip), 2000) == 0 && ip[0]) {
@@ -249,10 +257,13 @@ json_object *akd_diag_collect(akd_ctx_t *ctx)
                 check_add(checks, "region", "判区（节点DNS）", "ok", value, note);
             }
         } else {
+            /* 直连探测不到 ≠ 判区没生效：节点 5312 可能只在隧道内响应，
+             * 或该节点不提供 DNS 服务。诊断只能证伪"探测不到"，不能断言
+             * SmartDNS 注入失败，避免给出误导性结论。 */
             char value[160] = {0};
             char note[192] = {0};
-            snprintf(value, sizeof(value), "%s → 查询失败", first_domain);
-            snprintf(note, sizeof(note), "节点 %s:%d 无响应；DNS 未跟节点走",
+            snprintf(value, sizeof(value), "%s → 直连探测无响应", first_domain);
+            snprintf(note, sizeof(note), "节点 %s:%d 直连超时（可能需经隧道或节点不提供 DNS）；判区无法确认",
                      node_ip, ctx->cfg.dns_port);
             check_add(checks, "region", "判区（节点DNS）", "warn", value, note);
         }
@@ -265,16 +276,33 @@ json_object *akd_diag_collect(akd_ctx_t *ctx)
     json_object_object_add(traffic, "elapsed", json_object_new_int64(elapsed));
     json_object_object_add(traffic, "device_ip", json_object_new_string(device_ip));
 
-    /* 总体结论：fail > warn > ok */
+    /* 6) 流量硬门禁：会话已跑一段时间但累计字节接近 0，说明设备流量没进隧道。
+     * 避免"分层全绿 = 已真实生效"的误报（曾出现 active/tun、上下行 0B 却报生效）。
+     * 阈值放宽到 4KB 并加 elapsed>=10s，容忍握手与启动初期的几个包。 */
+    if (running && elapsed >= 10 && (bytes_up + bytes_down) < 4096) {
+        char note[192] = {0};
+        snprintf(note, sizeof(note),
+                 "加速已运行 %llds，累计仅 %lldB，设备流量未进入隧道",
+                 elapsed, bytes_up + bytes_down);
+        check_add(checks, "traffic", "实际流量", "warn", "近零", note);
+    }
+
+    /* 总体结论：fail > warn > ok。
+     * skip 不再当作"通过"：判区未验证时必须是 warn，不能一路全绿报"已生效"。 */
     const char *verdict = "ok";
     size_t cn = json_object_array_length(checks);
     for (size_t i = 0; i < cn; i++) {
         json_object *c = json_object_array_get_idx(checks, i);
-        json_object *s = NULL;
+        json_object *s = NULL, *k = NULL;
         const char *sv = "";
         if (json_object_object_get_ex(c, "state", &s) && s) sv = json_object_get_string(s);
         if (strcmp(sv, "fail") == 0) { verdict = "fail"; break; }
-        if (strcmp(sv, "warn") == 0) verdict = "warn";
+        if (strcmp(sv, "warn") == 0) { verdict = "warn"; continue; }
+        if (strcmp(sv, "skip") == 0 &&
+            json_object_object_get_ex(c, "key", &k) && k &&
+            strcmp(json_object_get_string(k), "region") == 0) {
+            verdict = "warn"; /* 判区未验证，不能算"已真实生效" */
+        }
     }
 
     json_object_object_add(root, "verdict", json_object_new_string(verdict));
