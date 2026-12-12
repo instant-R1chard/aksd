@@ -64,7 +64,8 @@ void akd_config_defaults(akd_ctx_t *ctx)
     ctx->cfg.dns_port = 5312;
     /* 判区对齐域名：实测 Steam 系游戏域名由节点 DNS 解析到同出口地区 CDN，
      * 是"加速了还是国区"的根因。可用配置/API 覆盖。 */
-    SET(dns_domains, "steamcontent.com,steamstatic.com,steamserver.net,steamcommunity.com");
+    /* 精确域名；不要写 steampowered.com 大后缀，避免节点 DNS 慢时拖垮 Steam 全站。 */
+    SET(dns_domains, "store.steampowered.com,api.steampowered.com,steamcommunity.com,steamstatic.com,steamcontent.com,steamserver.net");
 
     SET(client_type, "1");
     /* 以下三项对齐 Go wincore/config.go 的官方 MITM 抓包定案。

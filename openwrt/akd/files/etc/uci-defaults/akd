@@ -14,7 +14,7 @@ uci -q get akd.main >/dev/null || {
     uci set akd.main.enable_dns='1'
     uci set akd.main.lan_iface='br-lan'
     uci set akd.main.dns_port='5312'
-    uci set akd.main.dns_domains='steamcontent.com,steamstatic.com,steamserver.net,steamcommunity.com'
+    uci set akd.main.dns_domains='store.steampowered.com,api.steampowered.com,steamcommunity.com,steamstatic.com,steamcontent.com,steamserver.net'
     uci commit akd
 }
 exit 0

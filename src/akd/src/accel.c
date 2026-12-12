@@ -430,6 +430,11 @@ int akd_accel_start(akd_ctx_t *ctx, json_object *req, json_object **out, char *m
     /* 逐游戏统计：记录本次加速开始时间（对齐 Go gameStat().LastAccelAt） */
     akd_game_stat_mark_start(ctx, game_id);
 
+    /* 诊断目标（非致命）：拉 yb_new_detail 的 route_table_new + startup，
+     * 供诊断面板验证"判区是否跟着游戏走"。OpenWrt 引流按设备，不消费这些段。
+     * 失败只记日志，绝不影响已建好的加速链路。 */
+    akd_game_targets_fetch(ctx, game_id);
+
     /*
      * OpenWrt 落地：按设备下发引流规则 + DNS 判区对齐。
      * 两者都「尽力而为」——失败只写 note 给前端，不回滚已建好的 SOCKS5 隧道
@@ -624,6 +629,11 @@ int akd_accel_stop(akd_ctx_t *ctx, char *msg, size_t msg_size)
     ctx->accel.forward_note[0] = '\0';
     ctx->accel.udp_verdict[0] = '\0';
     ctx->accel.udp_note[0] = '\0';
+    ctx->accel.startup[0] = '\0';
+    ctx->accel.platform[0] = '\0';
+    ctx->accel.platform_domains[0] = '\0';
+    ctx->accel.route_samples[0] = '\0';
+    ctx->accel.route_total = 0;
     pthread_mutex_unlock(&ctx->lock);
 
     copy_msg(msg, msg_size, was_running ? "加速已停止" : "当前未在加速");
@@ -662,6 +672,14 @@ void akd_accel_status(akd_ctx_t *ctx, json_object *out)
     json_object_object_add(out, "elapsed", json_object_new_int64(elapsed));
     json_object_object_add(out, "bytes_up", json_object_new_int64((long long)bytes_of(&ctx->accel.bytes_up)));
     json_object_object_add(out, "bytes_down", json_object_new_int64((long long)bytes_of(&ctx->accel.bytes_down)));
+    /* 按游戏维度的诊断目标（只用于判区验证，不参与引流） */
+    json_object *targets = json_object_new_object();
+    json_object_object_add(targets, "startup", json_object_new_string(ctx->accel.startup));
+    json_object_object_add(targets, "platform", json_object_new_string(ctx->accel.platform));
+    json_object_object_add(targets, "platform_domains", json_object_new_string(ctx->accel.platform_domains));
+    json_object_object_add(targets, "route_samples", json_object_new_string(ctx->accel.route_samples));
+    json_object_object_add(targets, "route_total", json_object_new_int(ctx->accel.route_total));
+    json_object_object_add(out, "targets", targets);
     pthread_mutex_unlock(&ctx->lock);
 
     /* 逐游戏统计（akd_game_stats_json 自取 ctx->lock，必须在解锁后调用，避免死锁） */

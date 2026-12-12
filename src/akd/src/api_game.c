@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "akd.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -632,5 +633,142 @@ int akd_game_servers(akd_ctx_t *ctx, int game_id, json_object **out, char *msg, 
     }
     *out = servers;
     copy_msg(msg, msg_size, "ok");
+    return 0;
+}
+
+/* ---------------------------------------------------------------- 诊断目标 */
+/*
+ * 按游戏维度取"判区验证标尺"（对齐 Go routetable.go / launcher.go 已验证契约）：
+ *   POST /api/v1/game/yb_new_detail {"id": game_id}
+ *     → data.route_table_new   逗号分隔的 IPv4 CIDR（游戏真实服务端段）
+ *     → data.startup           启动 URI（steam://rungameid/… 等）
+ *
+ * 重要：OpenWrt 引流按设备 IP，不按游戏目标集收敛（Go routesw_other.go 定案）。
+ * 因此这里取到的目标**只进诊断面板**，供"判区是否跟着游戏走"验证，绝不写 nft/路由。
+ *
+ * startup → 平台域名表复刻自 Go launcherTable：只放平台自身的站，
+ * 游戏内容域名由 route_table_new 负责。纯客户端游戏（startup 为空）平台留空。
+ */
+typedef struct {
+    const char *scheme;
+    const char *display;
+    const char *domains;
+} launcher_entry_t;
+
+static const launcher_entry_t LAUNCHERS[] = {
+    { "steam://", "Steam 平台",
+      "steampowered.com,steamcommunity.com,steamstatic.com,steamcontent.com,steamserver.net,steam-chat.com" },
+    { "com.epicgames.launcher://", "Epic 平台",
+      "epicgames.com,epiconlineservices.com,unrealengine.com" },
+    { "uplay://", "Ubisoft Connect", "ubisoft.com,ubisoftconnect.com" },
+    { "battlenet://", "战网", "blizzard.com,battle.net" },
+    { "origin://", "EA App", "ea.com,origin.com" },
+    { NULL, NULL, NULL }
+};
+
+/* 把 "a.b.c.d/nn" 提升到所在 /16，返回 "a.b.0.0/16" 写入 out。
+ * 与 Go promoteTo16 同义：CDN 边缘同 /16 不同 /24，诊断采样只需到 /16。 */
+static void cidr_to_16(const char *cidr, char *out, size_t out_size)
+{
+    unsigned int a = 0, b = 0, c = 0, d = 0;
+    if (sscanf(cidr, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) {
+        out[0] = '\0';
+        return;
+    }
+    snprintf(out, out_size, "%u.%u.0.0/16", a, b);
+}
+
+int akd_game_targets_fetch(akd_ctx_t *ctx, int game_id)
+{
+    /* 派生 yb_new_detail URL：client/detail → yb_new_detail */
+    char url[AKD_URL];
+    snprintf(url, sizeof(url), "%s", ctx->cfg.url_game_detail);
+    char *suffix = strstr(url, "/client/detail");
+    if (suffix) {
+        strcpy(suffix, "/yb_new_detail");
+    }
+
+    json_object *req = json_object_new_object();
+    json_object_object_add(req, "id", json_object_new_int(game_id));
+    char err[AKD_STR] = {0};
+    json_object *root = NULL;
+    int rc = akd_api_call(ctx, "POST", url, req, &root, err, sizeof(err));
+    json_object_put(req);
+    if (rc != 0 || !root) {
+        akd_log(ctx, "targets: yb_new_detail(%d) 失败：%s", game_id, err[0] ? err : "无响应");
+        if (root) json_object_put(root);
+        return -1;
+    }
+
+    /* 响应可能包一层 data；route_table_new / startup 都在 data 层 */
+    json_object *data = NULL;
+    if (!json_object_object_get_ex(root, "data", &data) || !data) {
+        data = root;
+    }
+
+    json_object *jroute = NULL;
+    const char *route_csv = "";
+    if (json_object_object_get_ex(data, "route_table_new", &jroute) && jroute) {
+        route_csv = json_object_get_string(jroute);
+    }
+    if (!route_csv) route_csv = "";
+
+    char startup[128] = {0};
+    json_object *jstartup = NULL;
+    if (json_object_object_get_ex(data, "startup", &jstartup) && jstartup) {
+        snprintf(startup, sizeof(startup), "%s", json_object_get_string(jstartup));
+    }
+
+    /* 平台域名：按 startup 前缀匹配（小写 insensitive） */
+    char platform[32] = {0};
+    char platform_domains[512] = {0};
+    char low[128] = {0};
+    for (size_t i = 0; i < sizeof(startup) && startup[i]; i++) {
+        low[i] = (char)tolower((unsigned char)startup[i]);
+    }
+    for (int i = 0; LAUNCHERS[i].scheme; i++) {
+        if (strncmp(low, LAUNCHERS[i].scheme, strlen(LAUNCHERS[i].scheme)) == 0) {
+            snprintf(platform, sizeof(platform), "%s", LAUNCHERS[i].display);
+            snprintf(platform_domains, sizeof(platform_domains), "%s", LAUNCHERS[i].domains);
+            break;
+        }
+    }
+
+    /* route_table_new → /16 去重采样（最多 24 段，控制写入体积） */
+    char samples[512] = {0};
+    size_t slen = 0;
+    int total = 0;
+    char buf[AKD_URL] = {0};
+    snprintf(buf, sizeof(buf), "%s", route_csv);
+    char *save = NULL;
+    for (char *tok = strtok_r(buf, ",; \t", &save); tok;
+         tok = strtok_r(NULL, ",; \t", &save)) {
+        total++;
+        if (slen >= sizeof(samples) - 20) continue;
+        char s16[32] = {0};
+        cidr_to_16(tok, s16, sizeof(s16));
+        if (!s16[0] || strstr(samples, s16)) continue;
+        int n = snprintf(samples + slen, sizeof(samples) - slen, "%s%s",
+                         slen ? "," : "", s16);
+        if (n < 0 || (size_t)n >= sizeof(samples) - slen) break;
+        slen += (size_t)n;
+    }
+
+    json_object_put(root);
+
+    pthread_mutex_lock(&ctx->lock);
+    /* 只写诊断字段；游戏 id 必须仍匹配（防止 fetch 期间用户已切换游戏） */
+    if (ctx->accel.game_id == game_id) {
+        snprintf(ctx->accel.startup, sizeof(ctx->accel.startup), "%s", startup);
+        snprintf(ctx->accel.platform, sizeof(ctx->accel.platform), "%s", platform);
+        snprintf(ctx->accel.platform_domains, sizeof(ctx->accel.platform_domains), "%s", platform_domains);
+        snprintf(ctx->accel.route_samples, sizeof(ctx->accel.route_samples), "%s", samples);
+        ctx->accel.route_total = total;
+    }
+    pthread_mutex_unlock(&ctx->lock);
+
+    akd_log(ctx, "targets: game=%d startup=%s platform=%s route=%d段 采样=%s",
+            game_id, startup[0] ? startup : "(无)", platform[0] ? platform : "(纯客户端)",
+            total, samples[0] ? samples : "(无)");
     return 0;
 }

@@ -458,6 +458,17 @@ return view.extend({
 			notify('已刷新日志');
 		});
 
+		/* ---------- 诊断面板（验证加速是否真的生效） ---------- */
+		var diagVerdictEl = E('div', { class: 'cbi-section-descr', style: 'margin-bottom:8px;font-weight:600' }, '尚未诊断');
+		var diagTargetEl = E('div', { class: 'cbi-section-descr', style: 'margin-bottom:8px;opacity:.8' }, '');
+		var diagChecksEl = E('div', {}, '');
+		var diagFlowEl = E('div', { class: 'cbi-section-descr', style: 'margin-top:10px' }, '');
+		var diagBtn = E('button', {
+			class: 'cbi-button cbi-button-apply',
+			click: function(ev) { ev.preventDefault(); refreshDiag(); }
+		}, '立即诊断');
+		var diagFlowPrev = null;   /* 上一次流量采样，用于算增量 */
+
 		/* ---------- 服务/时长操作 ---------- */
 		function execService(args) {
 			return fs.exec('/etc/init.d/akd', args).then(function() {
@@ -991,6 +1002,76 @@ return view.extend({
 			});
 		}
 
+		/* 诊断：调后端只读探针；流量增量本地按两次采样计算。
+		 * state 徽章配色走主题语义色，深浅色主题都可读。 */
+		var DIAG_STATE = {
+			ok:   { text: '通过', color: 'var(--status-success)' },
+			warn: { text: '注意', color: 'var(--status-warning)' },
+			fail: { text: '未通过', color: 'var(--status-danger)' },
+			skip: { text: '不适用', color: 'var(--muted-foreground)' }
+		};
+		function refreshDiag() {
+			return apiGet(self.port, '/api/diag').then(function(r) {
+				if (!r || !r.ok || !r.data) {
+					diagVerdictEl.textContent = '诊断不可用（akd 未运行？）';
+					return;
+				}
+				var d = r.data;
+				var vmap = {
+					ok:   { t: '加速已真实生效', c: 'var(--status-success)' },
+					warn: { t: '部分环节存疑，请看下方明细', c: 'var(--status-warning)' },
+					fail: { t: '加速未真正生效', c: 'var(--status-danger)' }
+				};
+				var v = vmap[d.verdict] || vmap.warn;
+				diagVerdictEl.innerHTML = '<span style="color:' + v.c + '">● ' + v.t + '</span>';
+
+				/* 目标维度：平台 + 平台域名 + 游戏目标段采样（按游戏动态，非写死 Steam） */
+				var t = d.target || {};
+				var tbits = [];
+				if (t.platform) tbits.push('平台：' + esc(t.platform));
+				if (t.platform_domains) tbits.push('平台域名：' + esc(t.platform_domains));
+				if (t.route_samples) tbits.push('游戏目标段：' + esc(t.route_samples));
+				diagTargetEl.textContent = tbits.length ? tbits.join('　') : '当前游戏无平台维度数据（纯客户端游戏）';
+
+				/* 检查项 */
+				var rows = [];
+				var checks = d.checks || [];
+				for (var i = 0; i < checks.length; i++) {
+					var c = checks[i];
+					var sv = DIAG_STATE[c.state] || DIAG_STATE.skip;
+					var note = c.note ? ('　<span style="opacity:.7">' + esc(c.note) + '</span>') : '';
+					rows.push('<div style="padding:6px 0;border-bottom:1px solid var(--border-color,#ddd)">' +
+						'<span style="color:' + sv.color + '">● ' + sv.text + '</span>　' +
+						esc(c.label) +
+						(c.value ? '　<span style="opacity:.8">' + esc(c.value) + '</span>' : '') +
+						note + '</div>');
+				}
+				diagChecksEl.innerHTML = rows.length ? rows.join('') : '（无检查项）';
+
+				/* 流量增量：本次 - 上次采样，硬指标须 > 0 */
+				var tr = d.traffic || {};
+				var up = Number(tr.bytes_up || 0), dn = Number(tr.bytes_down || 0);
+				var flowText = '累计：↑' + fmtBytes(up) + ' ↓' + fmtBytes(dn) +
+					'　目标设备：' + esc(tr.device_ip || '—');
+				if (diagFlowPrev && diagFlowPrev.at) {
+					var dt = Math.max(0.001, (Date.now() - diagFlowPrev.at) / 1000);
+					var dupt = Math.max(0, up - diagFlowPrev.up);
+					var ddnt = Math.max(0, dn - diagFlowPrev.down);
+					var active = (dupt > 0 || ddnt > 0);
+					flowText += '<br>增量（' + dt.toFixed(1) + 's）：↑' + fmtBytes(dupt / dt) + '/s ↓' + fmtBytes(ddnt / dt) + '/s' +
+						'　<span style="color:' + (active ? 'var(--status-success)' : 'var(--status-warning)') + '">' +
+						(active ? '链路确有数据包通过' : '增量为 0：设备可能空闲，请产生真实流量后重测') + '</span>';
+				} else {
+					flowText += '<br><span style="opacity:.7">再次点击"立即诊断"即可显示增量速率</span>';
+				}
+				diagFlowEl.innerHTML = flowText;
+				diagFlowPrev = { up: up, down: dn, at: Date.now() };
+			}).catch(function(err) {
+				diagVerdictEl.textContent = '诊断失败：' + (err && err.message ? err.message : err);
+			});
+		}
+
+
 		function refreshAll() {
 			refreshStatus().then(function() { refreshMetrics(); });
 			refreshLog();
@@ -1046,6 +1127,7 @@ return view.extend({
 				tabLinks[k].classList.toggle('cbi-tab-active', k === name);
 			}
 			if (name === 'log') refreshLog();
+			if (name === 'diag') refreshDiag();
 		}
 		function tabMenu(tabs) {
 			var menu = E('div', { class: 'cbi-tabmenu akd-tabmenu' });
@@ -1162,7 +1244,8 @@ return view.extend({
 				loginBadgeEl
 			]),
 
-			tabMenu([ [ 'accel', '加速面板' ], [ 'service', '服务与设置' ], [ 'log', '运行日志' ] ]),
+			tabMenu([ [ 'accel', '加速面板' ], [ 'service', '服务与设置' ],
+				[ 'diag', '诊断' ], [ 'log', '运行日志' ] ]),
 
 			/* ===== 标签页 1：加速面板（游戏 → 区服 → 节点 层级联动） ===== */
 			pane('accel', [
@@ -1225,7 +1308,18 @@ return view.extend({
 				])
 			]),
 
-			/* ===== 标签页 3：运行日志 ===== */
+			/* ===== 标签页 3：诊断（验证加速是否真的生效） ===== */
+			pane('diag', [
+				section('诊断结论', [
+					diagVerdictEl,
+					diagTargetEl,
+					E('div', { class: 'cbi-page-actions akd-actions' }, [ diagBtn ])
+				]),
+				section('分层检查', [ diagChecksEl ]),
+				section('流量证据', [ diagFlowEl ])
+			]),
+
+			/* ===== 标签页 4：运行日志 ===== */
 			pane('log', [
 				section('akd 运行日志', [
 					E('div', { class: 'akd-actions' }, [ logBtn, logAutoBtn ]),

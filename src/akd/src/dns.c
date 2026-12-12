@@ -4,9 +4,13 @@
  * 对齐 Go wincore 已验证结论（dnsroute.go / chnroute.go / spy-protocol-final.md）：
  *
  *  1) 判区对齐：原端靠节点 DNS(5312) 解析游戏域名，使游戏服务器域名解析到
- *     与节点出口同地区的 IP（"加速了还是国区"的根因）。OpenWrt 上直接生成
- *     dnsmasq 配置 server=/域名/节点IP#5312 —— dnsmasq 是所有下游设备的 DNS，
- *     一次配置覆盖全局域网，无需 akd 自己跑 DNS 代理。
+ *     与节点出口同地区的 IP（"加速了还是国区"的根因）。
+ *     iStoreOS 上真正的 DNS 入口是 SmartDNS(53)，MosDNS(5335) 负责国内外分流；
+ *     dnsmasq 不在客户端查询链路上，写 /tmp/dnsmasq.d/ 不会生效。
+ *     因此改为在 SmartDNS 的 custom.conf 中注入带标记的临时块：
+ *       server <node>:5312 -group akd_node -exclude-default-group
+ *       nameserver /<exact-domain>/akd_node
+ *     加速停止时删除该块，避免节点 DNS 不可达时污染日常解析。
  *
  *  2) 邻域外推：域名解析出的 IP 若与当前加速目标段同 /16，则认定为同一服务端
  *     家族，写入 nftset（akd_targets），nft 按该集合引流。不做域名后缀白名单
@@ -50,9 +54,12 @@ static bool g_dns_on = false;
 static bool g_set_on = false;
 static pthread_mutex_t g_learn_lock = PTHREAD_MUTEX_INITIALIZER;
 
-/* OpenWrt 的 dnsmasq 默认 confdir 是 /tmp/dnsmasq.d（UCI: option confdir），
- * 不是 /etc/dnsmasq.d —— 后者在原生 OpenWrt 上根本不会被加载。 */
-#define DNSMASQ_CONF "/tmp/dnsmasq.d/akd.conf"
+/* iStoreOS SmartDNS 的"自定义设置"落盘位置。OpenWrt 版/etc/smartdns/smartdns.conf
+ * 由 LuCI 从 UCI 重新生成，不能直接改；custom.conf 是官方保留的用户配置入口。 */
+#define SMARTDNS_CONF   "/etc/smartdns/custom.conf"
+#define SMARTDNS_GROUP  "akd_node"
+#define SMARTDNS_BEGIN  "# akd-dns-begin"
+#define SMARTDNS_END    "# akd-dns-end"
 
 static uint32_t ip_to_u32(const char *s)
 {
@@ -69,6 +76,18 @@ static int run_cmd_quiet(const char *cmd)
     int n = snprintf(buf, sizeof(buf), "%s >/dev/null 2>&1", cmd);
     if (n < 0 || (size_t)n >= sizeof(buf)) return -1;
     return system(buf);
+}
+
+/* SIGHUP 让 SmartDNS 重读配置：53 监听不中断、缓存保留，不影响家里其它解析。
+ * 不用 /etc/init.d/smartdns restart —— 那会停进程 1-2 秒，全家 DNS 断一下。
+ * 部分老固件把 reload 也做成 restart，所以直接给进程发 HUP；pidof 取不到时
+ * 再退回 init 脚本的 reload。SmartDNS 官方（Docker 文档、域名表自动更新脚本）
+ * 均用 HUP 热加载，无需重启进程。 */
+static void smartdns_reload(void)
+{
+    if (run_cmd_quiet("kill -HUP $(pidof smartdns)") != 0) {
+        run_cmd_quiet("/etc/init.d/smartdns reload");
+    }
 }
 
 /* 从候选路径加载 chnroute.txt（Go 版同款数据，随包安装） */
@@ -179,38 +198,80 @@ static bool safe_domain(const char *s)
     return true;
 }
 
+/* 删除 custom.conf 中上一次注入的 akd 块，保留用户其它自定义配置。
+ * 用临时文件过滤，避免直接重写时截断用户配置。 */
+static void smartdns_remove_akd_block(void)
+{
+    FILE *in = fopen(SMARTDNS_CONF, "r");
+    if (!in) return;
+
+    char tmp[AKD_URL] = {0};
+    snprintf(tmp, sizeof(tmp), "%s.akd.tmp", SMARTDNS_CONF);
+    FILE *out = fopen(tmp, "w");
+    if (!out) { fclose(in); return; }
+
+    char line[1024] = {0};
+    bool skip = false;
+    while (fgets(line, sizeof(line), in)) {
+        if (strstr(line, SMARTDNS_BEGIN)) { skip = true; continue; }
+        if (skip) {
+            if (strstr(line, SMARTDNS_END)) skip = false;
+            continue;
+        }
+        fputs(line, out);
+    }
+    fclose(in);
+    fclose(out);
+    if (rename(tmp, SMARTDNS_CONF) != 0) unlink(tmp);
+}
+
 int akd_dns_apply(akd_ctx_t *ctx, const char *domains, const char *node_ip)
 {
     if (!ctx->cfg.enable_dns) return 0;
     if (!node_ip || !*node_ip || !domains || !*domains) return -1;
     uint32_t ip = ip_to_u32(node_ip);
     if (!ip) { akd_log(ctx, "dns: 节点 IP 非法 %s", node_ip); return -1; }
-
-    akd_mkdir_p("/tmp/dnsmasq.d");
-    FILE *fp = fopen(DNSMASQ_CONF, "w");
-    if (!fp) {
-        akd_log(ctx, "dns: 写 %s 失败: %s", DNSMASQ_CONF, strerror(errno));
+    if (access("/etc/init.d/smartdns", X_OK) != 0) {
+        akd_log(ctx, "dns: 未找到 SmartDNS，跳过判区对齐");
         return -1;
     }
-    fprintf(fp, "# akd 生成：加速域名走节点 DNS，判区对齐出口\n");
+
+    smartdns_remove_akd_block();
+    FILE *fp = fopen(SMARTDNS_CONF, "a");
+    if (!fp) {
+        akd_log(ctx, "dns: 写 %s 失败: %s", SMARTDNS_CONF, strerror(errno));
+        return -1;
+    }
+
+    fprintf(fp, "\n%s\n", SMARTDNS_BEGIN);
+    fprintf(fp, "server %s:%d -group %s -exclude-default-group\n",
+            node_ip, ctx->cfg.dns_port, SMARTDNS_GROUP);
+
     int n = 0;
     char buf[AKD_URL] = {0};
     snprintf(buf, sizeof(buf), "%s", domains);
     char *save = NULL;
     for (char *tok = strtok_r(buf, ",; \t", &save); tok; tok = strtok_r(NULL, ",; \t", &save)) {
         if (!safe_domain(tok)) continue;
-        fprintf(fp, "server=/%s/%s#%d\n", tok, node_ip, ctx->cfg.dns_port);
+        /* 只写精确域名，不使用 steampowered.com 这类大后缀：
+         * 节点 DNS 不可达时大后缀会拖垮整个 Steam 生态解析。 */
+        fprintf(fp, "nameserver /%s/%s\n", tok, SMARTDNS_GROUP);
         n++;
     }
+    fprintf(fp, "%s\n", SMARTDNS_END);
     fclose(fp);
-    if (n == 0) { unlink(DNSMASQ_CONF); return -1; }
 
-    /* 让 dnsmasq 重新读取配置（幂等，失败不影响主流程） */
-    run_cmd_quiet("/etc/init.d/dnsmasq restart");
-    akd_log(ctx, "dns: 已配置 %d 个加速域名走 %s#%d", n, node_ip, ctx->cfg.dns_port);
+    if (n == 0) {
+        smartdns_remove_akd_block();
+        return -1;
+    }
+
+    /* SmartDNS 从 custom.conf 读取用户配置；SIGHUP 热加载，不中断 53 端口。 */
+    smartdns_reload();
+    akd_log(ctx, "dns: SmartDNS 已热加载 %d 个精确域名走节点 DNS %s#%d", n, node_ip, ctx->cfg.dns_port);
     g_dns_on = true;
 
-    /* 同时准备邻域外推的 nftset（table + interval set） */
+    /* 邻域外推 nftset 保留给后续策略路由使用（当前 split.c 尚未消费）。 */
     char cmd[512];
     snprintf(cmd, sizeof(cmd), "nft add table inet akd_dns");
     run_cmd_quiet(cmd);
@@ -224,8 +285,8 @@ int akd_dns_apply(akd_ctx_t *ctx, const char *domains, const char *node_ip)
 void akd_dns_clear(akd_ctx_t *ctx)
 {
     if (g_dns_on) {
-        unlink(DNSMASQ_CONF);
-        run_cmd_quiet("/etc/init.d/dnsmasq restart");
+        smartdns_remove_akd_block();
+        smartdns_reload();
         g_dns_on = false;
     }
     if (g_set_on) {

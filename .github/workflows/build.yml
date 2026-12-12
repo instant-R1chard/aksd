@@ -67,22 +67,35 @@ jobs:
 
               # matrix 轴必须是数组；这里用 include-only 形式，每个条目携带全部变量，
               # 保证每个 target 生成一个独立 job 且 matrix.<key> 全部可用。
-              matrix = {
-                  'include': [
-                      {
-                          'version': version,
-                          'manager': mgr,
-                          'series': series,
-                          'fmt': g['fmt'],
-                          'target': t['target'],
-                          'slug': t['slug'],
-                      }
-                      for t in g['targets']
-                  ],
-              }
+              entries = [
+                  {
+                      'version': version,
+                      'manager': mgr,
+                      'series': series,
+                      'fmt': g['fmt'],
+                      'target': t['target'],
+                      'slug': t['slug'],
+                  }
+                  for t in g['targets']
+              ]
+
+              # -----------------------------------------------------------------
+              # 临时（2026-12-12）：本轮只编译 25.12.0 / mediatek-filogic。
+              # 恢复全量构建：把 ONLY_ONE 改为 False 即可，targets.yml 无需改动。
+              # -----------------------------------------------------------------
+              ONLY_ONE = True
+              if ONLY_ONE:
+                  entries = [e for e in entries
+                             if e['manager'] == 'apk'
+                             and e['series'] == '25.12'
+                             and e['version'] == '25.12.0'
+                             and e['slug'] == 'mediatek-filogic']
+
+              matrix = {'include': entries}
               out.write(f'{mgr}={json.dumps(matrix, separators=(",", ":"))}\n')
               out.write(f'{mgr}_version={version}\n')
-              print(f'{mgr}: version={version} targets={targets_csv}')
+              kept = ','.join(e['slug'] for e in entries) or '(none)'
+              print(f'{mgr}: version={version} targets={kept} (configured={targets_csv})')
           out.close()
           PY
 
@@ -305,7 +318,10 @@ jobs:
   release:
     name: 统一 Release
     needs: [build-ipk, build-apk]
-    if: needs.build-ipk.result == 'success' && needs.build-apk.result == 'success'
+    # 临时单 target 构建时 build-ipk 矩阵为空会被跳过（skipped），不应阻塞发布。
+    if: |
+      (needs.build-ipk.result == 'success' || needs.build-ipk.result == 'skipped') &&
+      (needs.build-apk.result == 'success' || needs.build-apk.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -1,0 +1,291 @@
+/*
+ * diag.c - 加速是否"真的生效"的诊断证据（只读，不改任何配置）
+ *
+ * 背景：面板此前只显示 accel.running / forward_mode=active / udp=supported，
+ * 但这些只是"会话与配置已就绪"，不代表设备流量真的进了隧道（曾出现 active/tun
+ * 但上下行 0B、Steam 商店 ERR_CONNECTION_REFUSED）。本模块把"报状态"变成"验效果"：
+ *
+ *   1) 数据面：tun2socks 进程、akd0 设备、nft 打标表、ip rule/route 是否真实存在；
+ *   2) 转发配置：forward_mode/plane 是否 active/tun；
+ *   3) 判区：按当前游戏下发的平台域名，直接向节点 DNS(:5312) 发 DNS A 查询，
+ *      解析出的 IP 若落在 chnroute 内则说明判区没跟节点走（"加速了还是国区"）；
+ *   4) 流量：返回累计字节，前端按两次采样算增量（硬指标：增量须 > 0）。
+ *
+ * 判区目标是按游戏动态的：平台域名来自 yb_new_detail 的 startup 推导（见 api_game.c），
+ * route_table_new 采样段一并返回供对照；纯客户端游戏无平台域名时该项标 skip，不误报。
+ *
+ * 所有命令均为只读；DNS 查询直连节点，不经过、也不修改 SmartDNS/mosdns。
+ */
+#define _GNU_SOURCE
+#include "akd.h"
+
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+static bool cmd_true(const char *cmd)
+{
+    char buf[512] = {0};
+    int n = snprintf(buf, sizeof(buf), "%s >/dev/null 2>&1", cmd);
+    if (n < 0 || (size_t)n >= sizeof(buf)) return false;
+    return system(buf) == 0;
+}
+
+static char *cmd_output(const char *cmd)
+{
+    char buf[512] = {0};
+    FILE *fp = popen(cmd, "r");
+    if (!fp) return NULL;
+    if (!fgets(buf, sizeof(buf), fp)) { pclose(fp); return NULL; }
+    pclose(fp);
+    buf[strcspn(buf, "\r\n")] = '\0';
+    return strdup(buf);
+}
+
+/* 域名字符白名单：只允许字母数字点横线，防止拼进 popen/socket 时出问题 */
+static bool diag_safe_domain(const char *s)
+{
+    if (!s || !*s) return false;
+    for (const char *p = s; *p; p++) {
+        if (!(isalnum((unsigned char)*p) || *p == '.' || *p == '-' || *p == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* 向 server:port 发一次 DNS A 查询，取第一个 A 记录。成功返回 0。 */
+static int dns_query_a(const char *server, int port, const char *name,
+                       char *out_ip, size_t out_size, int timeout_ms)
+{
+    unsigned char q[512] = {0};
+    size_t pos = 12;
+    const char *p = name;
+
+    q[0] = 0x12; q[1] = 0x34;      /* id */
+    q[2] = 0x01; q[3] = 0x00;      /* RD */
+    q[4] = 0x00; q[5] = 0x01;      /* QDCOUNT = 1 */
+
+    while (*p) {
+        const char *dot = strchr(p, '.');
+        size_t len = dot ? (size_t)(dot - p) : strlen(p);
+        if (len == 0 || len > 63 || pos + 1 + len >= sizeof(q) - 4) return -1;
+        q[pos++] = (unsigned char)len;
+        memcpy(q + pos, p, len);
+        pos += len;
+        p = dot ? dot + 1 : p + strlen(p);
+    }
+    q[pos++] = 0x00;               /* 域名结束 */
+    q[pos++] = 0x00; q[pos++] = 0x01; /* QTYPE=A, QCLASS=IN */
+
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    struct timeval tv;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, server, &sa.sin_addr) != 1) { close(fd); return -1; }
+    if (sendto(fd, q, pos, 0, (struct sockaddr *)&sa, sizeof(sa)) != (ssize_t)pos) {
+        close(fd); return -1;
+    }
+
+    unsigned char resp[2048];
+    ssize_t n = recvfrom(fd, resp, sizeof(resp), 0, NULL, NULL);
+    close(fd);
+    if (n < 12) return -1;
+
+    int qd = (resp[4] << 8) | resp[5];
+    int an = (resp[6] << 8) | resp[7];
+    size_t off = 12;
+    for (int i = 0; i < qd; i++) {
+        while (off < (size_t)n && resp[off]) off += resp[off] + 1;
+        off += 5; /* 结束字节 + QTYPE(2) + QCLASS(2) */
+    }
+    for (int i = 0; i < an && off < (size_t)n; i++) {
+        if (resp[off] & 0xc0) off += 2;            /* 压缩指针 */
+        else {
+            while (off < (size_t)n && resp[off]) off += resp[off] + 1;
+            off++;
+        }
+        if (off + 10 > (size_t)n) break;
+        int type  = (resp[off] << 8) | resp[off + 1];
+        int rclass = (resp[off + 2] << 8) | resp[off + 3];
+        int rdlen = (resp[off + 8] << 8) | resp[off + 9];
+        off += 10;
+        if (type == 1 && rclass == 1 && rdlen == 4 && off + 4 <= (size_t)n) {
+            struct in_addr a;
+            memcpy(&a, resp + off, 4);
+            inet_ntop(AF_INET, &a, out_ip, out_size);
+            return 0;
+        }
+        off += (size_t)rdlen;
+    }
+    return -1;
+}
+
+static void check_add(json_object *arr, const char *key, const char *label,
+                      const char *state, const char *value, const char *note)
+{
+    json_object *o = json_object_new_object();
+    json_object_object_add(o, "key", json_object_new_string(key));
+    json_object_object_add(o, "label", json_object_new_string(label));
+    json_object_object_add(o, "state", json_object_new_string(state)); /* ok|warn|fail|skip */
+    json_object_object_add(o, "value", json_object_new_string(value ? value : ""));
+    json_object_object_add(o, "note", json_object_new_string(note ? note : ""));
+    json_object_array_add(arr, o);
+}
+
+json_object *akd_diag_collect(akd_ctx_t *ctx)
+{
+    json_object *root = json_object_new_object();
+    json_object *checks = json_object_new_array();
+
+    /* 一次性取状态快照，避免逐项加锁时读到不同加速会话 */
+    char node_ip[96] = {0}, route_samples[512] = {0}, platform_domains[512] = {0};
+    char platform[32] = {0}, forward_mode[32] = {0}, forward_plane[32] = {0};
+    char device_ip[64] = {0}, node_warm_err[AKD_STR] = {0};
+    bool running = false;
+    long long warm_ms = -1, bytes_up = 0, bytes_down = 0, elapsed = 0;
+    pthread_mutex_lock(&ctx->lock);
+    running = ctx->accel.running;
+    snprintf(node_ip, sizeof(node_ip), "%s", ctx->accel.node_ip);
+    snprintf(route_samples, sizeof(route_samples), "%s", ctx->accel.route_samples);
+    snprintf(platform_domains, sizeof(platform_domains), "%s", ctx->accel.platform_domains);
+    snprintf(platform, sizeof(platform), "%s", ctx->accel.platform);
+    snprintf(forward_mode, sizeof(forward_mode), "%s", ctx->accel.forward_mode);
+    snprintf(forward_plane, sizeof(forward_plane), "%s", ctx->accel.forward_plane);
+    snprintf(device_ip, sizeof(device_ip), "%s", ctx->accel.device_ip);
+    snprintf(node_warm_err, sizeof(node_warm_err), "%s", ctx->accel.node_warm_err);
+    warm_ms = ctx->accel.node_warm_ms;
+    bytes_up = (long long)__atomic_load_n(&ctx->accel.bytes_up, __ATOMIC_RELAXED);
+    bytes_down = (long long)__atomic_load_n(&ctx->accel.bytes_down, __ATOMIC_RELAXED);
+    elapsed = running ? (long long)(time(NULL) - ctx->accel.started_at) : 0;
+    pthread_mutex_unlock(&ctx->lock);
+
+    /* 1) 会话与节点握手 */
+    if (!running) {
+        check_add(checks, "session", "加速会话", "fail", "未加速",
+                  "先开始加速再诊断");
+    } else if (warm_ms >= 0) {
+        char v[128] = {0};
+        snprintf(v, sizeof(v), "%lld ms", warm_ms);
+        check_add(checks, "session", "节点握手", "ok", v, "verify 已通过");
+    } else {
+        char note[AKD_STR] = {0};
+        snprintf(note, sizeof(note), "%s", node_warm_err[0] ? node_warm_err : "握手未完成");
+        check_add(checks, "session", "节点握手", "fail", "超时/拒绝", note);
+    }
+
+    /* 2) 数据面真实存在性 */
+    bool tun_proc = cmd_true("pidof akd-tun2socks >/dev/null 2>&1 || pidof tun2socks >/dev/null 2>&1");
+    check_add(checks, "tun2socks", "内置 tun2socks 进程", tun_proc ? "ok" : "fail",
+              tun_proc ? "运行中" : "未运行",
+              tun_proc ? "" : "/usr/libexec/akd-tun2socks 未启动");
+
+    bool tun_dev = cmd_true("ip link show dev akd0");
+    check_add(checks, "tundev", "TUN 设备 akd0", tun_dev ? "ok" : "fail",
+              tun_dev ? "UP" : "不存在", tun_dev ? "" : "tun2socks 未建设备");
+
+    bool nft_table = cmd_true("nft list table inet akdproxy");
+    check_add(checks, "nft", "nft 引流规则", nft_table ? "ok" : "fail",
+              nft_table ? "inet akdproxy 已下发" : "无此表",
+              nft_table ? "" : "分流规则未生效，设备流量不会进隧道");
+
+    char *rule = cmd_output("ip rule show | grep -i 'fwmark 0x1' | head -1");
+    check_add(checks, "iprule", "策略路由 fwmark 0x1", rule ? "ok" : "fail",
+              rule ? rule : "无匹配规则", rule ? "" : "ip rule 未下发");
+    free(rule);
+
+    /* 3) 转发配置 */
+    bool active_tun = (strcmp(forward_mode, "active") == 0 && strcmp(forward_plane, "tun") == 0);
+    char fwd[96] = {0};
+    snprintf(fwd, sizeof(fwd), "%s / %s", forward_mode[0] ? forward_mode : "-",
+             forward_plane[0] ? forward_plane : "-");
+    check_add(checks, "forward", "转发模式/数据面", active_tun ? "ok" : "warn", fwd,
+              active_tun ? "" : "需 active/tun 才能覆盖 UDP 联机");
+
+    /* 4) 判区：按当前游戏的平台域名直查节点 DNS */
+    char first_domain[128] = {0};
+    if (platform_domains[0]) {
+        char buf[512] = {0};
+        snprintf(buf, sizeof(buf), "%s", platform_domains);
+        char *save = NULL;
+        char *tok = strtok_r(buf, ",; \t", &save);
+        if (tok) snprintf(first_domain, sizeof(first_domain), "%s", tok);
+    }
+
+    if (!running) {
+        check_add(checks, "region", "判区（节点DNS）", "skip", "未加速",
+                  "开始加速后探测");
+    } else if (!first_domain[0] || !diag_safe_domain(first_domain) || !node_ip[0]) {
+        check_add(checks, "region", "判区（节点DNS）", "skip", "不适用",
+                  platform[0] ? "该平台无可探测域名" : "纯客户端游戏，无平台域名");
+    } else {
+        char ip[64] = {0};
+        if (dns_query_a(node_ip, ctx->cfg.dns_port, first_domain, ip, sizeof(ip), 2000) == 0 && ip[0]) {
+            char value[160] = {0};
+            snprintf(value, sizeof(value), "%s → %s", first_domain, ip);
+            if (akd_is_china_ip(ip)) {
+                char note[192] = {0};
+                snprintf(note, sizeof(note), "解析到大陆 IP，判区仍可能是 CN");
+                check_add(checks, "region", "判区（节点DNS）", "warn", value, note);
+            } else {
+                char note[192] = {0};
+                snprintf(note, sizeof(note), "境外 IP，判区已跟节点走");
+                check_add(checks, "region", "判区（节点DNS）", "ok", value, note);
+            }
+        } else {
+            char value[160] = {0};
+            char note[192] = {0};
+            snprintf(value, sizeof(value), "%s → 查询失败", first_domain);
+            snprintf(note, sizeof(note), "节点 %s:%d 无响应；DNS 未跟节点走",
+                     node_ip, ctx->cfg.dns_port);
+            check_add(checks, "region", "判区（节点DNS）", "warn", value, note);
+        }
+    }
+
+    /* 5) 流量累计值（前端算增量） */
+    json_object *traffic = json_object_new_object();
+    json_object_object_add(traffic, "bytes_up", json_object_new_int64(bytes_up));
+    json_object_object_add(traffic, "bytes_down", json_object_new_int64(bytes_down));
+    json_object_object_add(traffic, "elapsed", json_object_new_int64(elapsed));
+    json_object_object_add(traffic, "device_ip", json_object_new_string(device_ip));
+
+    /* 总体结论：fail > warn > ok */
+    const char *verdict = "ok";
+    size_t cn = json_object_array_length(checks);
+    for (size_t i = 0; i < cn; i++) {
+        json_object *c = json_object_array_get_idx(checks, i);
+        json_object *s = NULL;
+        const char *sv = "";
+        if (json_object_object_get_ex(c, "state", &s) && s) sv = json_object_get_string(s);
+        if (strcmp(sv, "fail") == 0) { verdict = "fail"; break; }
+        if (strcmp(sv, "warn") == 0) verdict = "warn";
+    }
+
+    json_object_object_add(root, "verdict", json_object_new_string(verdict));
+    json_object_object_add(root, "checks", checks);
+    json_object_object_add(root, "traffic", traffic);
+
+    json_object *target = json_object_new_object();
+    json_object_object_add(target, "platform", json_object_new_string(platform));
+    json_object_object_add(target, "platform_domains", json_object_new_string(platform_domains));
+    json_object_object_add(target, "route_samples", json_object_new_string(route_samples));
+    json_object_object_add(root, "target", target);
+
+    return root;
+}

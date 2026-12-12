@@ -32,7 +32,7 @@ start_service() {
     config_get_bool enable_dns main enable_dns 1
     config_get lan_iface main lan_iface 'br-lan'
     config_get dns_port main dns_port 5312
-    config_get dns_domains main dns_domains 'steamcontent.com,steamstatic.com,steamserver.net,steamcommunity.com'
+    config_get dns_domains main dns_domains 'store.steampowered.com,api.steampowered.com,steamcommunity.com,steamstatic.com,steamcontent.com,steamserver.net'
 
     mkdir -p "$DATA_DIR" "$cache_dir" /tmp/dnsmasq.d
 

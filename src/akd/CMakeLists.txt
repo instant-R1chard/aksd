@@ -56,6 +56,7 @@ set(AKD_SOURCES
     src/dns.c
     src/split.c
     src/latency.c
+    src/diag.c
     src/rpc.c
 )
 

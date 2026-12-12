@@ -26,6 +26,7 @@
  *   GET  /api/split               分流数据面状态（能力/模式/引流设备）
  *   GET  /api/learn               邻域外推统计
  *   POST /api/learn               {host, ips} 上报域名解析结果
+ *   GET  /api/diag                只读诊断证据（数据面/引流/判区/流量）
  *   GET  /api/config
  *   POST /api/config
  */
@@ -956,6 +957,10 @@ static void handle_api(akd_ctx_t *ctx, int fd, const http_req_t *r)
         json_object *data = json_object_new_object();
         akd_split_status(ctx, data);
         api_ok(fd, data, "ok");
+
+    } else if (is_get && strcmp(r->path, "/api/diag") == 0) {
+        /* 只读诊断证据：数据面/引流/判区/流量；不修改任何配置 */
+        api_ok(fd, akd_diag_collect(ctx), "ok");
 
     } else if (is_get && strcmp(r->path, "/api/learn") == 0) {
         json_object *data = json_object_new_object();

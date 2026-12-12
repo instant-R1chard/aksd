@@ -137,6 +137,16 @@ typedef struct {
     time_t started_at;
     unsigned long long bytes_up;
     unsigned long long bytes_down;
+
+    /* 按游戏维度的诊断目标（诊断面板用，不参与引流）。
+     * OpenWrt 引流按设备 IP（Go routesw_other.go 已定案），不按游戏目标集收敛；
+     * 这里存 yb_new_detail 下发的 route_table_new 与 startup 推导的平台域名，
+     * 只作"判区是否跟着游戏走"的验证标尺，绝不写进 nft/路由。 */
+    char  startup[128];           /* 启动 URI，如 steam://rungameid/3932890 */
+    char  platform[32];           /* 平台显示名（Steam/Epic/...）；空=纯客户端游戏 */
+    char  platform_domains[512];  /* 平台域名，逗号分隔 */
+    char  route_samples[512];     /* route_table_new 采样段（提升到 /16），逗号分隔 */
+    int   route_total;            /* route_table_new 原始条数 */
 } akd_accel_t;
 
 /* 逐游戏加速统计（对齐 Go state.go GameStat，前端 accel.game_stats 依赖）：
@@ -349,6 +359,10 @@ int  akd_game_default_list(akd_ctx_t *ctx, json_object **out, char *msg, size_t 
 int  akd_game_config(akd_ctx_t *ctx, json_object **out, char *msg, size_t msg_size);
 int  akd_game_detail(akd_ctx_t *ctx, int game_id, json_object **out, char *msg, size_t msg_size);
 int  akd_game_servers(akd_ctx_t *ctx, int game_id, json_object **out, char *msg, size_t msg_size);
+/* 按游戏维度的诊断目标：拉 yb_new_detail 的 route_table_new + startup，
+ * 推导平台域名。只填 ctx->accel 的诊断字段，不参与引流。返回 0 成功。
+ * 在加速启动时调用（非致命：失败仅记日志，不影响加速本身）。 */
+int  akd_game_targets_fetch(akd_ctx_t *ctx, int game_id);
 
 int  akd_node_list(akd_ctx_t *ctx, int game_id, int area_id, int exip, json_object **out,
                    char *msg, size_t msg_size);
@@ -491,6 +505,12 @@ void akd_dns_clear(akd_ctx_t *ctx);
 int  akd_dns_learn(akd_ctx_t *ctx, const char *host, const char *ips_csv);
 /* IPv4 是否中国大陆网段（chnroute 二分判定）；无数据文件返回 false */
 bool akd_is_china_ip(const char *ip);
+
+/* ---------------------------------------------------------------- diag (只读诊断) */
+
+/* GET /api/diag → {verdict, checks:[{key,label,state,value,note}], traffic, target}。
+ * 只做只读探测，不改任何配置；判区直连节点 DNS，不碰 SmartDNS/mosdns。 */
+json_object *akd_diag_collect(akd_ctx_t *ctx);
 
 /* ---------------------------------------------------------------- split (设备分流/引流) */
 
