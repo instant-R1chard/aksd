@@ -521,6 +521,9 @@ void akd_dns_clear(akd_ctx_t *ctx);
 int  akd_dns_learn(akd_ctx_t *ctx, const char *host, const char *ips_csv);
 /* IPv4 是否中国大陆网段（chnroute 二分判定）；无数据文件返回 false */
 bool akd_is_china_ip(const char *ip);
+/* 确保 chnroute 已载入（幂等）。只读诊断在调用 akd_is_china_ip 前须先调用，
+ * 否则独立进程里 g_cn 为空会把大陆 IP 全判成境外。 */
+void akd_dns_ensure_chnroute(akd_ctx_t *ctx);
 
 /* ---------------------------------------------------------------- diag (只读诊断) */
 

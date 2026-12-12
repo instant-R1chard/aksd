@@ -168,6 +168,13 @@ static void load_chnroute(akd_ctx_t *ctx)
     pthread_mutex_unlock(&g_cn_lock);
 }
 
+/* 供只读诊断等独立调用路径确保 chnroute 已载入。
+ * load_chnroute 内部有 "if (g_cn) return" 的幂等保护，重复调用无副作用。 */
+void akd_dns_ensure_chnroute(akd_ctx_t *ctx)
+{
+    load_chnroute(ctx);
+}
+
 bool akd_is_china_ip(const char *ip)
 {
     uint32_t v = ip_to_u32(ip);

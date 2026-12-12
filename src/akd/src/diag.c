@@ -141,6 +141,85 @@ static int dns_query_a(const char *server, int port, const char *name,
     return -1;
 }
 
+/* 点分 IPv4 → 主机序 uint32（与 akd_cidr_t.network 的表示一致） */
+static uint32_t ip_host_order(const char *ip)
+{
+    struct in_addr a;
+    if (inet_pton(AF_INET, ip, &a) != 1) return 0;
+    return ntohl(a.s_addr);
+}
+
+/* 目标（主机序）是否落在已下发的游戏目标集内。
+ * akd_cidr_t.network 是主机序网络地址，bits 是前缀长度。 */
+static bool route_has_ip(const akd_routeset_t *rs, uint32_t host_ip)
+{
+    if (!rs || rs->count <= 0) return false;
+    for (int i = 0; i < rs->count; i++) {
+        int bits = rs->list[i].bits;
+        uint32_t mask;
+        if (bits <= 0) mask = 0U;
+        else if (bits >= 32) mask = 0xFFFFFFFFU;
+        else mask = 0xFFFFFFFFU << (32 - bits);
+        if ((host_ip & mask) == (rs->list[i].network & mask)) return true;
+    }
+    return false;
+}
+
+/* 只读采样：绑定设备当前境外连接中，多少目标落在 game_routes 内。
+ * 未命中的境外连接会保持直连——若其中有游戏端口，就是「加速无效」的直接证据。
+ * 只解析 /proc/net/nf_conntrack，不执行任何写操作。 */
+static void conntrack_stats(const char *dev_ip, const akd_routeset_t *rs,
+                            int *foreign, int *hit, char *sample, size_t sample_size)
+{
+    *foreign = 0;
+    *hit = 0;
+    sample[0] = '\0';
+    if (!dev_ip || !*dev_ip) return;
+
+    char cmd[512] = {0};
+    snprintf(cmd, sizeof(cmd),
+             "grep -F 'src=%s ' /proc/net/nf_conntrack 2>/dev/null | head -300", dev_ip);
+    FILE *fp = popen(cmd, "r");
+    if (!fp) return;
+
+    char line[512] = {0};
+    size_t slen = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        char *d = strstr(line, "dst=");
+        if (!d) continue;
+        d += 4;
+        char ip[64] = {0};
+        size_t k = 0;
+        while (d[k] && d[k] != ' ' && d[k] != '\t' && k < sizeof(ip) - 1) {
+            ip[k] = d[k];
+            k++;
+        }
+        ip[k] = '\0';
+
+        uint32_t v = ip_host_order(ip);
+        if (!v) continue;
+        unsigned int a = (v >> 24) & 0xffU;
+        /* 私网/回环/链路本地/组播/保留段不计入境外 */
+        if (a == 0 || a == 10 || a == 127 || a == 169 || a >= 224) continue;
+        if (a == 172 && ((v >> 16) & 0xffU) >= 16 && ((v >> 16) & 0xffU) <= 31) continue;
+        if (a == 192 && ((v >> 16) & 0xffU) == 168) continue;
+        if (a == 100 && ((v >> 16) & 0xffU) >= 64 && ((v >> 16) & 0xffU) <= 127) continue;
+        if (akd_is_china_ip(ip)) continue; /* 大陆留给直连，不算缺口 */
+
+        (*foreign)++;
+        if (route_has_ip(rs, v)) {
+            (*hit)++;
+            continue;
+        }
+        if (slen + 40 < sample_size) {
+            int w = snprintf(sample + slen, sample_size - slen, "%s%s",
+                             slen ? ", " : "", ip);
+            if (w > 0 && (size_t)w < sample_size - slen) slen += (size_t)w;
+        }
+    }
+    pclose(fp);
+}
+
 static void check_add(json_object *arr, const char *key, const char *label,
                       const char *state, const char *value, const char *note)
 {
@@ -284,14 +363,101 @@ json_object *akd_diag_collect(akd_ctx_t *ctx)
         }
     }
 
-    /* 5) 流量累计值（前端算增量） */
+    /* 5) 目标命中（域名）：已注入 SmartDNS 的域名，经节点 DNS 解析出的 IP
+     * 是否落在 game_routes 内。未命中的域名流量不会被 nft 打标，保持直连。
+     * 平台域名（Steam 商店等）未命中属预期——它们靠 DNS 判区，不靠目标集；
+     * 游戏服务器域名未命中才是真正的目标缺口。因此本项不参与 verdict，
+     * 只提供证据供判读。 */
+    if (!running) {
+        check_add(checks, "targetmatch", "目标命中（域名）", "skip", "未加速",
+                  "开始加速后探测");
+    } else {
+        akd_routeset_t rs_snap;
+        pthread_mutex_lock(&ctx->lock);
+        rs_snap = ctx->accel.routes;
+        pthread_mutex_unlock(&ctx->lock);
+
+        char domains[AKD_STR] = {0};
+        snprintf(domains, sizeof(domains), "%s", ctx->cfg.dns_domains);
+        int total = 0, hit = 0;
+        char detail[AKD_STR] = {0};
+        size_t dlen = 0;
+        char *dsave = NULL;
+        for (char *tok = strtok_r(domains, ",; \t", &dsave);
+             tok && total < 3; tok = strtok_r(NULL, ",; \t", &dsave)) {
+            if (!diag_safe_domain(tok)) continue;
+            char ip[64] = {0};
+            if (dns_query_a(node_ip, ctx->cfg.dns_port, tok, ip, sizeof(ip), 1500) != 0 || !ip[0]) {
+                continue;
+            }
+            total++;
+            bool in = route_has_ip(&rs_snap, ip_host_order(ip));
+            if (in) hit++;
+            int w = snprintf(detail + dlen, sizeof(detail) - dlen, "%s%s→%s（%s）",
+                             dlen ? "; " : "", tok, ip, in ? "进隧道" : "直连");
+            if (w > 0 && (size_t)w < sizeof(detail) - dlen) dlen += (size_t)w;
+        }
+
+        char value[96] = {0};
+        snprintf(value, sizeof(value), "命中 %d/%d", hit, total);
+        char note[AKD_STR] = {0};
+        if (total == 0) {
+            snprintf(note, sizeof(note), "节点 %s:%d 直连探测无响应，域名命中未验证",
+                     node_ip, ctx->cfg.dns_port);
+        } else {
+            snprintf(note, sizeof(note),
+                     "%s；未命中项流量不进隧道（平台域名属预期，游戏域名即目标缺口）", detail);
+        }
+        check_add(checks, "targetmatch", "目标命中（域名）",
+                  total > 0 && hit == total ? "ok" : "skip", value, note);
+    }
+
+    /* 6) 境外连接命中率：绑定设备当前境外连接的目标有多少落在 game_routes 内。
+     * 这是比域名更硬的证据——它直接反映游戏实际连的 IP 是否被引流。
+     * 全部未命中即"加速无效"的直接证据，判 warn。 */
+    if (!running || !device_ip[0]) {
+        check_add(checks, "conntrack", "境外连接命中", "skip", "未加速",
+                  "开始加速后采样");
+    } else {
+        akd_routeset_t rs_snap;
+        pthread_mutex_lock(&ctx->lock);
+        rs_snap = ctx->accel.routes;
+        pthread_mutex_unlock(&ctx->lock);
+
+        /* 确保 chnroute 已载入：本进程若从未走 akd_dns_learn，g_cn 为空，
+         * akd_is_china_ip 会把大陆 IP 全判成境外，导致命中率虚低。 */
+        akd_dns_ensure_chnroute(ctx);
+
+        int foreign = 0, hit = 0;
+        char sample[256] = {0};
+        conntrack_stats(device_ip, &rs_snap, &foreign, &hit, sample, sizeof(sample));
+
+        char value[96] = {0};
+        snprintf(value, sizeof(value), "%d/%d 命中", hit, foreign);
+        char note[AKD_STR] = {0};
+        if (foreign == 0) {
+            snprintf(note, sizeof(note), "当前无境外连接样本（游戏未连接或 conntrack 不可读）");
+        } else if (hit == 0) {
+            snprintf(note, sizeof(note),
+                     "境外连接全部未命中 game_routes，当前均直连；样本：%s", sample);
+        } else if (hit < foreign) {
+            snprintf(note, sizeof(note),
+                     "部分境外连接未命中 game_routes（直连）；样本：%s", sample);
+        } else {
+            snprintf(note, sizeof(note), "境外连接均命中 game_routes");
+        }
+        check_add(checks, "conntrack", "境外连接命中",
+                  foreign > 0 && hit == 0 ? "warn" : "ok", value, note);
+    }
+
+    /* 7) 流量累计值（前端算增量） */
     json_object *traffic = json_object_new_object();
     json_object_object_add(traffic, "bytes_up", json_object_new_int64(bytes_up));
     json_object_object_add(traffic, "bytes_down", json_object_new_int64(bytes_down));
     json_object_object_add(traffic, "elapsed", json_object_new_int64(elapsed));
     json_object_object_add(traffic, "device_ip", json_object_new_string(device_ip));
 
-    /* 6) 流量硬门禁：会话已跑一段时间但累计字节接近 0，说明设备流量没进隧道。
+    /* 8) 流量硬门禁：会话已跑一段时间但累计字节接近 0，说明设备流量没进隧道。
      * 避免"分层全绿 = 已真实生效"的误报（曾出现 active/tun、上下行 0B 却报生效）。
      * 阈值放宽到 4KB 并加 elapsed>=10s，容忍握手与启动初期的几个包。 */
     if (running && elapsed >= 10 && (bytes_up + bytes_down) < 4096) {
