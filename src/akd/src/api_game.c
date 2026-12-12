@@ -643,8 +643,13 @@ int akd_game_servers(akd_ctx_t *ctx, int game_id, json_object **out, char *msg, 
  *     → data.route_table_new   逗号分隔的 IPv4 CIDR（游戏真实服务端段）
  *     → data.startup           启动 URI（steam://rungameid/… 等）
  *
- * 重要：OpenWrt 引流按设备 IP，不按游戏目标集收敛（Go routesw_other.go 定案）。
- * 因此这里取到的目标**只进诊断面板**，供"判区是否跟着游戏走"验证，绝不写 nft/路由。
+ * 这里取到的 route_table_new 有两个用途：
+ *   1) 经 akd_routes_prepare() 清洗成目标集，供 nft 收敛引流（只游戏段进隧道）；
+ *   2) 采样进诊断面板，供"判区是否跟着游戏走"验证。
+ *
+ * 与 Go 版差异：Go routesw_other.go 明确让 OpenWrt 整机引流（按设备 IP），
+ * 本实现有意偏离该定案，采用 Windows 侧已验证的"按游戏目标集收敛"方案，
+ * 避免数据面异常时绑定设备整机断网（见 docs/windows-game-routes.md）。
  *
  * startup → 平台域名表复刻自 Go launcherTable：只放平台自身的站，
  * 游戏内容域名由 route_table_new 负责。纯客户端游戏（startup 为空）平台留空。
@@ -754,6 +759,15 @@ int akd_game_targets_fetch(akd_ctx_t *ctx, int game_id)
         slen += (size_t)n;
     }
 
+    /* route_table_new → 完整清洗成可下发目标集（引流实际消费）。
+     * 必须在 json_object_put(root) 之前做：route_csv 指向 json-c 的字符串，
+     * 释放 root 后再用就是悬垂指针。
+     * 清洗失败（表为空/全被排除）时清空目标集——绝不回退整机引流，
+     * 也绝不残留上一个游戏的目标集。 */
+    akd_routeset_t prepared;
+    akd_routes_clear(&prepared);
+    int routes_ok = akd_routes_prepare(ctx, route_csv, &prepared);
+
     json_object_put(root);
 
     pthread_mutex_lock(&ctx->lock);
@@ -764,11 +778,17 @@ int akd_game_targets_fetch(akd_ctx_t *ctx, int game_id)
         snprintf(ctx->accel.platform_domains, sizeof(ctx->accel.platform_domains), "%s", platform_domains);
         snprintf(ctx->accel.route_samples, sizeof(ctx->accel.route_samples), "%s", samples);
         ctx->accel.route_total = total;
+        if (routes_ok == 0) {
+            ctx->accel.routes = prepared;
+        } else {
+            akd_routes_clear(&ctx->accel.routes);
+        }
     }
     pthread_mutex_unlock(&ctx->lock);
 
-    akd_log(ctx, "targets: game=%d startup=%s platform=%s route=%d段 采样=%s",
+    akd_log(ctx, "targets: game=%d startup=%s platform=%s route=%d段 采样=%s 目标集=%s",
             game_id, startup[0] ? startup : "(无)", platform[0] ? platform : "(纯客户端)",
-            total, samples[0] ? samples : "(无)");
+            total, samples[0] ? samples : "(无)",
+            routes_ok == 0 ? prepared.note : "(无，未下发引流)");
     return 0;
 }

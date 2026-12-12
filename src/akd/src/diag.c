@@ -162,6 +162,8 @@ json_object *akd_diag_collect(akd_ctx_t *ctx)
     char node_ip[96] = {0}, route_samples[512] = {0}, platform_domains[512] = {0};
     char platform[32] = {0}, forward_mode[32] = {0}, forward_plane[32] = {0};
     char device_ip[64] = {0}, node_warm_err[AKD_STR] = {0};
+    char route_note[256] = {0};
+    int route_count = 0;
     bool running = false;
     long long warm_ms = -1, bytes_up = 0, bytes_down = 0, elapsed = 0;
     pthread_mutex_lock(&ctx->lock);
@@ -174,6 +176,8 @@ json_object *akd_diag_collect(akd_ctx_t *ctx)
     snprintf(forward_plane, sizeof(forward_plane), "%s", ctx->accel.forward_plane);
     snprintf(device_ip, sizeof(device_ip), "%s", ctx->accel.device_ip);
     snprintf(node_warm_err, sizeof(node_warm_err), "%s", ctx->accel.node_warm_err);
+    route_count = ctx->accel.routes.count;
+    snprintf(route_note, sizeof(route_note), "%s", ctx->accel.routes.note);
     warm_ms = ctx->accel.node_warm_ms;
     bytes_up = (long long)__atomic_load_n(&ctx->accel.bytes_up, __ATOMIC_RELAXED);
     bytes_down = (long long)__atomic_load_n(&ctx->accel.bytes_down, __ATOMIC_RELAXED);
@@ -208,6 +212,17 @@ json_object *akd_diag_collect(akd_ctx_t *ctx)
     check_add(checks, "nft", "nft 引流规则", nft_table ? "ok" : "fail",
               nft_table ? "inet akdproxy 已下发" : "无此表",
               nft_table ? "" : "分流规则未生效，设备流量不会进隧道");
+
+    /* 收敛引流的核心依据：游戏目标集。段数为 0 时 split 门禁会拒绝下发引流，
+     * 此时即便 nft/iprule 残留旧规则，也不能判为"加速已生效"。 */
+    if (route_count > 0) {
+        char v[96] = {0};
+        snprintf(v, sizeof(v), "%d 段", route_count);
+        check_add(checks, "routes", "游戏目标集", "ok", v, route_note);
+    } else {
+        check_add(checks, "routes", "游戏目标集", "warn", "未取得",
+                  "yb_new_detail 未下发 route_table_new 或清洗后为空；未下发引流，日常流量直连");
+    }
 
     char *rule = cmd_output("ip rule show | grep -i 'fwmark 0x1' | head -1");
     check_add(checks, "iprule", "策略路由 fwmark 0x1", rule ? "ok" : "fail",

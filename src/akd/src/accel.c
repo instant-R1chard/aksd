@@ -430,9 +430,11 @@ int akd_accel_start(akd_ctx_t *ctx, json_object *req, json_object **out, char *m
     /* 逐游戏统计：记录本次加速开始时间（对齐 Go gameStat().LastAccelAt） */
     akd_game_stat_mark_start(ctx, game_id);
 
-    /* 诊断目标（非致命）：拉 yb_new_detail 的 route_table_new + startup，
-     * 供诊断面板验证"判区是否跟着游戏走"。OpenWrt 引流按设备，不消费这些段。
-     * 失败只记日志，绝不影响已建好的加速链路。 */
+    /* 诊断目标 + 引流目标集（非致命）：拉 yb_new_detail 的 route_table_new + startup。
+     * route_table_new 清洗后写入 ctx->accel.routes，是下游 akd_split_apply 的
+     * 收敛引流依据；startup 推导的平台域名供 DNS 判区。两者都必须在
+     * akd_split_apply 之前就绪。失败只记日志，此时 split 会门禁为 planned，
+     * 不引流也不影响已建好的 SOCKS5 隧道。 */
     akd_game_targets_fetch(ctx, game_id);
 
     /*
@@ -634,6 +636,7 @@ int akd_accel_stop(akd_ctx_t *ctx, char *msg, size_t msg_size)
     ctx->accel.platform_domains[0] = '\0';
     ctx->accel.route_samples[0] = '\0';
     ctx->accel.route_total = 0;
+    akd_routes_clear(&ctx->accel.routes);
     pthread_mutex_unlock(&ctx->lock);
 
     copy_msg(msg, msg_size, was_running ? "加速已停止" : "当前未在加速");
@@ -679,6 +682,9 @@ void akd_accel_status(akd_ctx_t *ctx, json_object *out)
     json_object_object_add(targets, "platform_domains", json_object_new_string(ctx->accel.platform_domains));
     json_object_object_add(targets, "route_samples", json_object_new_string(ctx->accel.route_samples));
     json_object_object_add(targets, "route_total", json_object_new_int(ctx->accel.route_total));
+    json_object_object_add(targets, "route_source", json_object_new_string(ctx->accel.routes.source));
+    json_object_object_add(targets, "route_count", json_object_new_int(ctx->accel.routes.count));
+    json_object_object_add(targets, "route_note", json_object_new_string(ctx->accel.routes.note));
     json_object_object_add(out, "targets", targets);
     pthread_mutex_unlock(&ctx->lock);
 

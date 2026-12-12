@@ -13,8 +13,13 @@
  *    redirect nft REDIRECT -> redsocks -> 本地 SOCKS5
  *             只有 TCP。缺 kmod-tun/tun2socks 时回落，并如实告知。
  *
+ *  收敛引流（本次改造，2026-12-12）：
+ *    只把 yb_new_detail 的 route_table_new 经清洗后的游戏 CIDR 送进隧道；
+ *    国内站点、日常流量、其它设备一律直连。取不到目标集时不下发任何引流，
+ *    绝不回退整机引流——数据面异常时整机断网就是旧全量方案造成的。
+ *
  *  关键约束（Go 版踩过的坑，C 版必须保留）：
- *    1) DNS(udp 53) 留在本地 dnsmasq —— 先解析出真实游戏服务器 IP 再整机进隧道，
+ *    1) DNS(udp 53) 留在本地 dnsmasq —— 先解析出真实游戏服务器 IP 再进隧道，
  *       DNS 也进隧道会被节点按「非游戏流量」拒掉；
  *    2) 到节点自身的流量 return，否则 tun2socks 出站被自己再抓一次形成回环；
  *    3) MTU 压到 1400（UDP 无 MSS 钳制，MTU 不对就是丢包卡顿）；
@@ -41,6 +46,8 @@
 #define AKD_TUN2SOCKS_BIN "/usr/libexec/akd-tun2socks"
 #define AKD_TUN2SOCKS_PID "/tmp/akd_tun2socks.pid"
 #define AKD_REDSOCKS_CONF "/tmp/akd_redsocks.conf"
+#define AKD_ROUTES_FILE   "/tmp/akd_game_routes.nft"
+#define AKD_ROUTE_SET     "game_routes"
 
 /* 最近一次下发结论。自有锁，避免和 ctx->lock 形成锁环（status 轮询会读）。 */
 static pthread_mutex_t g_split_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -99,6 +106,60 @@ static bool valid_ipv4(const char *s)
 static int divert_port(akd_ctx_t *ctx)
 {
     return ctx->cfg.socks_port > 0 ? ctx->cfg.socks_port + 1 : 12345;
+}
+
+/* 把清洗后的游戏目标集写成 nft set。
+ * 用文件而不是命令行：上千条 CIDR 拼成参数会超 argv 长度限制。
+ * 不在 ctx->lock 下做文件 IO / fork，先拷一份快照。 */
+static int install_route_set(akd_ctx_t *ctx)
+{
+    akd_routeset_t rs;
+    char *els = NULL;
+    size_t elcap = (size_t)AKD_ROUTE_MAX * 24;
+    FILE *fp = NULL;
+    int rc = -1;
+
+    pthread_mutex_lock(&ctx->lock);
+    rs = ctx->accel.routes;
+    pthread_mutex_unlock(&ctx->lock);
+    if (rs.count <= 0) return -1;
+
+    els = (char *)malloc(elcap);
+    if (!els) return -1;
+    if (akd_routes_nft_elements(&rs, els, elcap) < 0) {
+        free(els);
+        return -1;
+    }
+
+    /* 幂等：先删旧 set（不存在也无所谓），再整份重建 */
+    run_cmd_quiet("nft delete set inet " AKD_NFT_TABLE " " AKD_ROUTE_SET " 2>/dev/null");
+    fp = fopen(AKD_ROUTES_FILE, "w");
+    if (!fp) { free(els); return -1; }
+    fprintf(fp,
+            "add set inet %s %s { type ipv4_addr; flags interval; }\n"
+            "add element inet %s %s { %s }\n",
+            AKD_NFT_TABLE, AKD_ROUTE_SET,
+            AKD_NFT_TABLE, AKD_ROUTE_SET, els);
+    fclose(fp);
+    free(els);
+
+    rc = run_cmd_quiet("nft -f " AKD_ROUTES_FILE);
+    unlink(AKD_ROUTES_FILE);
+    if (rc != 0) {
+        akd_log(ctx, "split: 游戏目标集 nft set 下发失败（%s）", AKD_ROUTES_FILE);
+        return -1;
+    }
+    akd_log(ctx, "split: nft set %s 已写入 %d 段", AKD_ROUTE_SET, rs.count);
+    return 0;
+}
+
+/* 取目标集段数的只读快照（供门禁与 note 用） */
+static int route_count_snapshot(akd_ctx_t *ctx)
+{
+    pthread_mutex_lock(&ctx->lock);
+    int n = ctx->accel.routes.count;
+    pthread_mutex_unlock(&ctx->lock);
+    return n;
 }
 
 /* ---------------------------------------------------------------- 能力探测 */
@@ -184,7 +245,7 @@ static int apply_tun(akd_ctx_t *ctx, const char *dev_ip, const char *node_ip)
     snprintf(cmds[n++], sizeof(cmds[0]), "ip addr replace %s dev %s", AKD_TUN_SUBNET, AKD_TUN_DEV);
     snprintf(cmds[n++], sizeof(cmds[0]), "ip link set dev %s up", AKD_TUN_DEV);
 
-    /* nft 打标 + 策略路由 */
+    /* 阶段一：建表 + "必须直连"的例外规则（到节点自身、UDP 53 DNS） */
     /* nft delete table 在表不存在时返回非 0（Go 版用 tolerateMissing 容忍），
      * 用 `|| true` 兜住，否则首次下发会被这个幂等清理命令误判为失败。 */
     snprintf(cmds[n++], sizeof(cmds[0]), "nft delete table inet %s 2>/dev/null || true", AKD_NFT_TABLE);
@@ -200,9 +261,27 @@ static int apply_tun(akd_ctx_t *ctx, const char *dev_ip, const char *node_ip)
     snprintf(cmds[n++], sizeof(cmds[0]),
              "nft add rule inet %s pre iifname \"%s\" ip saddr %s udp dport 53 return",
              AKD_NFT_TABLE, ctx->cfg.lan_iface, dev_ip);
+    for (int i = 0; i < n; i++) {
+        if (run_cmd_quiet(cmds[i]) != 0) {
+            akd_log(ctx, "split: TUN 建表规则下发失败：%s", cmds[i]);
+            return -1;
+        }
+    }
+
+    /* 阶段二：写入游戏目标集 nft set。必须在打标规则之前——
+     * nft add rule 引用 @set 时会校验 set 是否已存在。 */
+    if (install_route_set(ctx) != 0) {
+        akd_log(ctx, "split: 游戏目标集未就绪，不下发打标规则（避免整机断网）");
+        return -1;
+    }
+
+    /* 阶段三：只对"绑定设备 且 目标命中游戏 CIDR"的包打标。
+     * 日常流量、国内站点、其它设备一律不进 table 100，保持直连。
+     * table 100 里的 default 仅对 mark=1 的包生效，不会抢主路由表。 */
+    n = 0;
     snprintf(cmds[n++], sizeof(cmds[0]),
-             "nft add rule inet %s pre iifname \"%s\" ip saddr %s meta mark set %#x",
-             AKD_NFT_TABLE, ctx->cfg.lan_iface, dev_ip, AKD_FW_MARK);
+             "nft add rule inet %s pre iifname \"%s\" ip saddr %s ip daddr @%s meta mark set %#x",
+             AKD_NFT_TABLE, ctx->cfg.lan_iface, dev_ip, AKD_ROUTE_SET, AKD_FW_MARK);
     snprintf(cmds[n++], sizeof(cmds[0]),
              "ip rule del fwmark %#x table %d 2>/dev/null; ip rule add fwmark %#x table %d",
              AKD_FW_MARK, AKD_ROUTE_TABLE, AKD_FW_MARK, AKD_ROUTE_TABLE);
@@ -211,7 +290,7 @@ static int apply_tun(akd_ctx_t *ctx, const char *dev_ip, const char *node_ip)
 
     for (int i = 0; i < n; i++) {
         if (run_cmd_quiet(cmds[i]) != 0) {
-            akd_log(ctx, "split: TUN 规则下发失败：%s", cmds[i]);
+            akd_log(ctx, "split: TUN 收敛引流规则下发失败：%s", cmds[i]);
             return -1;
         }
     }
@@ -254,6 +333,7 @@ static int apply_redirect(akd_ctx_t *ctx, const char *dev_ip, const char *node_i
         return -1;
     }
 
+    /* 阶段一：建 nat 表与到节点自身的直连例外 */
     snprintf(cmds[n++], sizeof(cmds[0]), "nft delete table inet %s 2>/dev/null || true", AKD_NFT_TABLE);
     snprintf(cmds[n++], sizeof(cmds[0]), "nft add table inet %s", AKD_NFT_TABLE);
     snprintf(cmds[n++], sizeof(cmds[0]),
@@ -264,13 +344,27 @@ static int apply_redirect(akd_ctx_t *ctx, const char *dev_ip, const char *node_i
                  "nft add rule inet %s pre iifname \"%s\" ip saddr %s ip daddr %s return",
                  AKD_NFT_TABLE, ctx->cfg.lan_iface, dev_ip, node_ip);
     }
-    snprintf(cmds[n++], sizeof(cmds[0]),
-             "nft add rule inet %s pre iifname \"%s\" ip saddr %s tcp dport != 53 redirect to :%d",
-             AKD_NFT_TABLE, ctx->cfg.lan_iface, dev_ip, dport);
-
     for (int i = 0; i < n; i++) {
         if (run_cmd_quiet(cmds[i]) != 0) {
-            akd_log(ctx, "split: REDIRECT 规则下发失败：%s", cmds[i]);
+            akd_log(ctx, "split: REDIRECT 建表规则下发失败：%s", cmds[i]);
+            return -1;
+        }
+    }
+
+    /* 阶段二：目标集 nft set（nat 链与 set 同在 akdproxy 表内，可直接引用） */
+    if (install_route_set(ctx) != 0) {
+        akd_log(ctx, "split: 游戏目标集未就绪，不下发 REDIRECT 规则（避免整机断网）");
+        return -1;
+    }
+
+    /* 阶段三：仅游戏目标段的 TCP 进 redsocks；UDP 53 与日常流量直连 */
+    n = 0;
+    snprintf(cmds[n++], sizeof(cmds[0]),
+             "nft add rule inet %s pre iifname \"%s\" ip saddr %s ip daddr @%s tcp dport != 53 redirect to :%d",
+             AKD_NFT_TABLE, ctx->cfg.lan_iface, dev_ip, AKD_ROUTE_SET, dport);
+    for (int i = 0; i < n; i++) {
+        if (run_cmd_quiet(cmds[i]) != 0) {
+            akd_log(ctx, "split: REDIRECT 收敛引流规则下发失败：%s", cmds[i]);
             return -1;
         }
     }
@@ -308,6 +402,23 @@ int akd_split_apply(akd_ctx_t *ctx, const char *dev_ip, const char *node_ip,
         return 0;
     }
 
+    /* 收敛引流门禁：没有清洗后的游戏目标集就不下发任何引流规则。
+     * 这是本次改造的安全网——宁可明确提示"未引流"，也绝不回退整机引流。 */
+    int nroutes = route_count_snapshot(ctx);
+    if (nroutes <= 0) {
+        const char *why = "未取得游戏目标网段（yb_new_detail 失败或清洗后为空），未下发引流；日常流量保持直连";
+        if (mode) snprintf(mode, mode_size, "planned");
+        if (note) snprintf(note, note_size, "%s", why);
+        pthread_mutex_lock(&g_split_lock);
+        snprintf(g_mode, sizeof(g_mode), "planned");
+        g_plane[0] = '\0';
+        snprintf(g_note, sizeof(g_note), "%s", why);
+        snprintf(g_dev_ip, sizeof(g_dev_ip), "%s", dev_ip);
+        pthread_mutex_unlock(&g_split_lock);
+        akd_log(ctx, "split: %s", why);
+        return 0;
+    }
+
     bool root = (geteuid() == 0);
     bool nft = has_binary("nft");
     bool tun_ok = root && nft && has_binary("ip") &&
@@ -322,12 +433,14 @@ int akd_split_apply(akd_ctx_t *ctx, const char *dev_ip, const char *node_ip,
         use_mode = "active";
         use_plane = "tun";
         snprintf(use_note, sizeof(use_note),
-                 "已把 %s 的整机流量（TCP/UDP）导入加速隧道", dev_ip);
+                 "已把 %s 的 %d 个游戏目标段导入加速隧道（TCP/UDP），其它流量直连",
+                 dev_ip, nroutes);
     } else if (redirect_ok && apply_redirect(ctx, dev_ip, node_ip) == 0) {
         use_mode = "active";
         use_plane = "redirect";
         snprintf(use_note, sizeof(use_note),
-                 "已把 %s 的 TCP 流量导入加速隧道；主机 UDP 联机不受加速", dev_ip);
+                 "已把 %s 的 %d 个游戏目标段 TCP 导入加速隧道；UDP 联机与其它流量直连",
+                 dev_ip, nroutes);
     } else {
         char capnote[256] = {0};
         akd_split_caps(ctx, capnote, sizeof(capnote));
@@ -372,6 +485,7 @@ void akd_split_clear(akd_ctx_t *ctx)
     run_cmd_quiet("killall tun2socks 2>/dev/null");
     run_cmd_quiet("killall redsocks 2>/dev/null");
     unlink(AKD_REDSOCKS_CONF);
+    unlink(AKD_ROUTES_FILE);
 
     pthread_mutex_lock(&g_split_lock);
     g_mode[0] = '\0';

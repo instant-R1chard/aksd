@@ -22,6 +22,21 @@
 #define AKD_STR 256
 #define AKD_URL 512
 #define AKD_GAME_STAT_MAX 256   /* 逐游戏加速统计最多保留多少个游戏 */
+#define AKD_ROUTE_MAX    2048   /* 按游戏收敛的目标 CIDR 上限（Steam 967→83 段，够用） */
+
+/* 按游戏目标集收敛引流（对齐 wincore/routetable.go 已验证算法）。
+ * network 是主机序网络地址，bits 是前缀长度。 */
+typedef struct {
+    uint32_t network;
+    uint8_t  bits;
+} akd_cidr_t;
+
+typedef struct {
+    akd_cidr_t list[AKD_ROUTE_MAX];
+    int   count;
+    char  source[32];     /* game | none */
+    char  note[256];      /* 面向前端的来源说明 */
+} akd_routeset_t;
 
 /* 加速节点固定端口（逆向定案：new-node 列表不返回端口字段，见
  * docs/spy-protocol-final.md）。9999 master 是心跳/兜底 SOCKS5，
@@ -138,15 +153,16 @@ typedef struct {
     unsigned long long bytes_up;
     unsigned long long bytes_down;
 
-    /* 按游戏维度的诊断目标（诊断面板用，不参与引流）。
-     * OpenWrt 引流按设备 IP（Go routesw_other.go 已定案），不按游戏目标集收敛；
-     * 这里存 yb_new_detail 下发的 route_table_new 与 startup 推导的平台域名，
-     * 只作"判区是否跟着游戏走"的验证标尺，绝不写进 nft/路由。 */
+    /* 按游戏维度的诊断目标（诊断面板用）。
+     * route_table_new 经 cleanGameRoutes 清洗后写入 routes，供引流下发；
+     * startup 推导的平台域名供 DNS 判区。两者都随加速启停重建/清空。
+     * 不再像旧版那样"只存 24 段采样、引流仍按设备整机接管"。 */
     char  startup[128];           /* 启动 URI，如 steam://rungameid/3932890 */
     char  platform[32];           /* 平台显示名（Steam/Epic/...）；空=纯客户端游戏 */
     char  platform_domains[512];  /* 平台域名，逗号分隔 */
     char  route_samples[512];     /* route_table_new 采样段（提升到 /16），逗号分隔 */
     int   route_total;            /* route_table_new 原始条数 */
+    akd_routeset_t routes;        /* 清洗后的游戏目标集（引流实际消费） */
 } akd_accel_t;
 
 /* 逐游戏加速统计（对齐 Go state.go GameStat，前端 accel.game_stats 依赖）：
@@ -512,11 +528,21 @@ bool akd_is_china_ip(const char *ip);
  * 只做只读探测，不改任何配置；判区直连节点 DNS，不碰 SmartDNS/mosdns。 */
 json_object *akd_diag_collect(akd_ctx_t *ctx);
 
-/* ---------------------------------------------------------------- split (设备分流/引流) */
+/* ---------------------------------------------------------------- route (游戏目标集) */
+
+/* 把 yb_new_detail 的 route_table_new（逗号分隔 CIDR）清洗成可下发目标集：
+ * parse → promoteTo16 → 减去(保留段 ∪ chnroute) → 合并 → 拆最小 CIDR。
+ * 返回 0 且 out->count>0 表示成功；取不到表/清洗后为空返回 -1（此时不得引流）。 */
+int  akd_routes_prepare(akd_ctx_t *ctx, const char *route_csv, akd_routeset_t *out);
+void akd_routes_clear(akd_routeset_t *rs);
+/* 生成 nft set 元素串（"1.2.3.0/16, 4.5.6.0/16"），供 split.c 写规则文件。 */
+int  akd_routes_nft_elements(const akd_routeset_t *rs, char *buf, size_t buf_size);
+
+/* ---------------------------------------------------------------- 分流 */
 
 /* 分流摘要（/api/split 与 /api/status 用） */
 void akd_split_status(akd_ctx_t *ctx, json_object *out);
-/* 下发引流规则：nft 按设备 IP 打标 + 策略路由指向本地 SOCKS5。
+/* 按游戏目标集收敛引流：只把游戏 CIDR 送进隧道，日常流量直连。
  * 采用 redirect 面（TCP），无 tun2socks 时如实告知。
  * 返回 0 成功并填写 mode/plane/note。 */
 int  akd_split_apply(akd_ctx_t *ctx, const char *dev_ip, const char *node_ip,

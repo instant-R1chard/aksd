@@ -54,6 +54,7 @@ set(AKD_SOURCES
     src/udp.c
     src/gamepic.c
     src/dns.c
+    src/route.c
     src/split.c
     src/latency.c
     src/diag.c
