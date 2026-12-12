@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>   /* unlink()：清理 dnsmasq 配置文件 */
 
@@ -88,6 +89,51 @@ static void smartdns_reload(void)
     if (run_cmd_quiet("kill -HUP $(pidof smartdns)") != 0) {
         run_cmd_quiet("/etc/init.d/smartdns reload");
     }
+}
+
+/* 注入前预检：节点 DNS 必须在系统路由层直连可达。
+ *
+ * 为什么必须预检：OpenWrt 上节点 5312 常只在隧道内可达（诊断里
+ * "steamcontent.com → 直连探测无响应" 就是证据）。此时若照样注入
+ *   server <node>:5312 -group akd_node -exclude-default-group
+ * 这批域名就只有这一个 server、没有默认组回退，SmartDNS 解析会一直等
+ * 一个不可达的上游 —— 表现为加速设备及 akd 自身网络异常。更麻烦的是
+ * 停止加速时 SIGHUP 未必能清掉 SmartDNS 的运行态，用户必须手动重启
+ * smartdns 才恢复。既然直连不可达时判区本就没生效，干脆不注入、
+ * 不碰 SmartDNS，从源头消除污染。 */
+static bool node_dns_reachable(const char *server, int port)
+{
+    /* 最小 DNS 查询：header(12) + root(1) + QTYPE/QCLASS(4)，共 17 字节。
+     * 只要收到任意合法 DNS 响应头就说明上游可达，不关心应答内容。 */
+    unsigned char q[17] = {
+        0x12, 0x34,             /* id */
+        0x01, 0x00,             /* RD */
+        0x00, 0x01,             /* QDCOUNT = 1 */
+        0, 0, 0, 0, 0, 0,       /* ANCOUNT / NSCOUNT / ARCOUNT = 0 */
+        0x00,                   /* QNAME = root */
+        0x00, 0x01,             /* QTYPE = A */
+        0x00, 0x01              /* QCLASS = IN */
+    };
+
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return false;
+    struct timeval tv = { 1, 0 }; /* 1 秒超时，注入在加速启动路径上不能久等 */
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, server, &sa.sin_addr) != 1) { close(fd); return false; }
+    if (sendto(fd, q, sizeof(q), 0, (struct sockaddr *)&sa, sizeof(sa)) != (ssize_t)sizeof(q)) {
+        close(fd);
+        return false;
+    }
+    unsigned char resp[512];
+    ssize_t n = recvfrom(fd, resp, sizeof(resp), 0, NULL, NULL);
+    close(fd);
+    return n >= 12;
 }
 
 /* 从候选路径加载 chnroute.txt（Go 版同款数据，随包安装） */
@@ -242,6 +288,15 @@ int akd_dns_apply(akd_ctx_t *ctx, const char *domains, const char *node_ip)
         akd_log(ctx, "dns: 未找到 SmartDNS，跳过判区对齐");
         return -1;
     }
+    /* 关键预检：节点 DNS 直连不可达时绝不注入。
+     * -exclude-default-group 会让注入域名只走这个不可达上游、无回退，
+     * 直接导致指定设备解析卡死；且停止时 SIGHUP 未必清得掉运行态，
+     * 用户被迫重启 smartdns。判区本来就无效，不注入才是正确行为。 */
+    if (!node_dns_reachable(node_ip, ctx->cfg.dns_port)) {
+        akd_log(ctx, "dns: 节点 %s:%d 直连不可达，跳过判区注入（避免 SmartDNS 解析卡死；加速/引流不受影响）",
+                node_ip, ctx->cfg.dns_port);
+        return -1;
+    }
 
     smartdns_remove_akd_block();
     FILE *fp = fopen(SMARTDNS_CONF, "a");
@@ -291,11 +346,16 @@ int akd_dns_apply(akd_ctx_t *ctx, const char *domains, const char *node_ip)
 
 void akd_dns_clear(akd_ctx_t *ctx)
 {
-    if (g_dns_on) {
+    /* 即使本轮因预检跳过了注入（g_dns_on=false），也要检查历史残留块：
+     * 旧版本异常退出可能把不可达的 akd server 留在 custom.conf 里，
+     * 不清掉就会继续拖垮 SmartDNS 解析。 */
+    char check[512] = {0};
+    snprintf(check, sizeof(check), "grep -q '%s' %s", SMARTDNS_BEGIN, SMARTDNS_CONF);
+    if (g_dns_on || run_cmd_quiet(check) == 0) {
         smartdns_remove_akd_block();
         smartdns_reload();
-        g_dns_on = false;
     }
+    g_dns_on = false;
     if (g_set_on) {
         char cmd[256];
         snprintf(cmd, sizeof(cmd), "nft delete table inet akd_dns");
